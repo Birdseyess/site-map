@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Site map</title>
+<meta name="theme-color" content="#16301f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="top">
+  <button id="siteBtn" aria-label="Choose site"><span id="siteName">Loading…</span>
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.5"/></svg></button>
+  <span id="sync" class="sync connecting">Connecting</span>
+  <span id="who"></span>
+  <button id="menuBtn" aria-label="Menu"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+</header>
+<p id="demoBanner" hidden>Demo mode: everything is saved in this browser only. The areas are sample shapes; the records come from the November sheet.</p>
+
+<main>
+  <div id="map"></div>
+  <div id="fabs">
+    <button id="locBtn" aria-label="Show my location"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2"/></svg></button>
+    <button id="trkBtn" aria-label="Record GPS track"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 19c3-1 3-6 6-7s5 3 8-1" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="4" cy="19" r="2" fill="currentColor"/><circle cx="18" cy="11" r="2" fill="currentColor"/></svg><span>Track</span></button>
+    <button id="drawBtn" aria-label="Draw area"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 18l3-12 10 3-4 9z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg><span>Draw</span></button>
+  </div>
+  <div id="editBar" hidden></div>
+
+  <section id="sheet" class="half">
+    <div class="sheethead">
+      <button id="handle" aria-label="Resize panel"><i></i></button>
+      <button id="addRec" class="primary">+ Record</button>
+    </div>
+    <div id="sheetBody"></div>
+  </section>
+</main>
+
+<div id="modal" hidden><div id="modalCard" role="dialog" aria-modal="true"></div></div>
+<div id="toast" hidden role="status"></div>
+
+<div id="join" hidden>
+  <form id="joinForm">
+    <h1>Site map</h1>
+    <p>Work areas and daily records, shared live with the crew.</p>
+    <label>Your name <input id="joinName" required autocomplete="name" placeholder="e.g. lee"></label>
+    <label>Crew code <input id="joinCode" required autocomplete="off" placeholder="Ask Charlie"></label>
+    <p id="joinErr" role="alert"></p>
+    <button class="primary">Join</button>
+  </form>
+</div>
+<div id="loading">Loading map…</div>
+
+<datalist id="dlPeople"></datalist>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.17.0/dist/leaflet-geoman.min.js"></script>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

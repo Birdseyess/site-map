@@ -1,0 +1,875 @@
+import { createStore, TABLES, pk } from './store.js';
+
+{
+const C = window.APP_CONFIG;
+const ST = Object.fromEntries(C.statuses.map(s => [s.key, s]));
+const S = {
+  sites: [], members: [], areas: [], records: [], tracks: [], edit_requests: [],
+  siteId: null, me: null, sel: null, tab: 'records', person: '', q: '', sheet: 'half'
+};
+let store;
+
+/* ---------- small helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const today = () => ymd(new Date());
+const parseYmd = s => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); };
+const fmtDate = s => parseYmd(s).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const fmtShort = s => parseYmd(s).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const lsGet = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
+const uuid = () => crypto.randomUUID();
+const isAdmin = () => S.me?.role === 'admin';
+const site = () => S.sites.find(s => s.id === S.siteId);
+const of = t => S[t].filter(r => r.site_id === S.siteId);
+const areaById = id => S.areas.find(a => a.id === id);
+const canEdit = r => isAdmin() || r.created_by === S.me?.id;
+const num = n => (Math.round(n * 100) / 100).toLocaleString('en-GB');
+
+function toast(msg, ms = 3500) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, ms);
+}
+
+/* ---------- geometry ---------- */
+const R = 6378137, rad = d => d * Math.PI / 180;
+function ringArea(c) {
+  let a = 0;
+  for (let i = 0; i < c.length - 1; i++) a += rad(c[i + 1][0] - c[i][0]) * (2 + Math.sin(rad(c[i][1])) + Math.sin(rad(c[i + 1][1])));
+  return Math.abs(a * R * R / 2);
+}
+function hectares(g) {
+  if (!g) return 0;
+  const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+  return polys.reduce((s, rings) => s + ringArea(rings[0]) - rings.slice(1).reduce((x, r) => x + ringArea(r), 0), 0) / 10000;
+}
+function dist([x1, y1], [x2, y2]) {
+  const a = Math.sin(rad(y2 - y1) / 2) ** 2 + Math.cos(rad(y1)) * Math.cos(rad(y2)) * Math.sin(rad(x2 - x1) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+function lineKm(g) {
+  const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+  return lines.reduce((s, l) => s + l.slice(1).reduce((x, p, i) => x + dist(l[i], p), 0), 0) / 1000;
+}
+
+/* ---------- file parsing: KML / KMZ / GPX / GeoJSON ---------- */
+async function readGeoFile(file) {
+  let text;
+  if (/\.kmz$/i.test(file.name)) {
+    await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js');
+    const zip = await JSZip.loadAsync(file);
+    const kml = Object.values(zip.files).find(f => /\.kml$/i.test(f.name));
+    if (!kml) throw new Error('No KML inside that KMZ');
+    text = await kml.async('string');
+  } else text = await file.text();
+  return parseGeo(text);
+}
+function parseGeo(text) {
+  const out = { polygons: [], lines: [] };
+  const t = text.trim();
+  if (t.startsWith('{')) {
+    const gj = JSON.parse(t);
+    const feats = gj.type === 'FeatureCollection' ? gj.features : gj.type === 'Feature' ? [gj] : [{ geometry: gj, properties: {} }];
+    feats.forEach(f => {
+      const g = f.geometry, p = f.properties || {};
+      const name = p.name || p.Name || p.NAME || p.title || '';
+      if (!g) return;
+      if (/Polygon/.test(g.type)) out.polygons.push({ name, geom: g });
+      else if (/LineString/.test(g.type)) out.lines.push({ name, geom: g });
+    });
+    return out;
+  }
+  const xml = new DOMParser().parseFromString(t, 'application/xml');
+  if (xml.querySelector('parsererror')) throw new Error('Could not read that file');
+  const coords = s => s.trim().split(/\s+/).map(p => p.split(',').map(Number)).filter(c => c.length >= 2 && !isNaN(c[0]) && !isNaN(c[1])).map(c => [c[0], c[1]]);
+  const close = r => (r.length && (r[0][0] !== r.at(-1)[0] || r[0][1] !== r.at(-1)[1]) ? [...r, r[0]] : r);
+  xml.querySelectorAll('Placemark').forEach(pm => {
+    const name = [...pm.children].find(c => c.localName === 'name')?.textContent.trim() || '';
+    const polys = [...pm.querySelectorAll('Polygon')].map(pg => {
+      const outer = pg.querySelector('outerBoundaryIs coordinates');
+      if (!outer) return null;
+      return [close(coords(outer.textContent)), ...[...pg.querySelectorAll('innerBoundaryIs coordinates')].map(c => close(coords(c.textContent)))];
+    }).filter(Boolean);
+    if (polys.length) out.polygons.push({ name, geom: polys.length === 1 ? { type: 'Polygon', coordinates: polys[0] } : { type: 'MultiPolygon', coordinates: polys } });
+    const lines = [...pm.querySelectorAll('LineString coordinates')].map(c => coords(c.textContent)).filter(l => l.length > 1);
+    if (lines.length) out.lines.push({ name, geom: lines.length === 1 ? { type: 'LineString', coordinates: lines[0] } : { type: 'MultiLineString', coordinates: lines } });
+  });
+  const pts = el => [...el].map(p => [+p.getAttribute('lon'), +p.getAttribute('lat')]).filter(c => !isNaN(c[0]));
+  xml.querySelectorAll('trk').forEach(trk => {
+    const name = [...trk.children].find(c => c.localName === 'name')?.textContent.trim() || '';
+    const segs = [...trk.querySelectorAll('trkseg')].map(s => pts(s.querySelectorAll('trkpt'))).filter(s => s.length > 1);
+    if (segs.length) out.lines.push({ name, geom: segs.length === 1 ? { type: 'LineString', coordinates: segs[0] } : { type: 'MultiLineString', coordinates: segs } });
+  });
+  xml.querySelectorAll('rte').forEach(rte => {
+    const p = pts(rte.querySelectorAll('rtept'));
+    if (p.length > 1) out.lines.push({ name: [...rte.children].find(c => c.localName === 'name')?.textContent.trim() || '', geom: { type: 'LineString', coordinates: p } });
+  });
+  return out;
+}
+function loadScript(src) {
+  return new Promise((ok, fail) => {
+    if (document.querySelector(`script[src="${src}"]`)) return ok();
+    const s = document.createElement('script');
+    s.src = src; s.onload = ok; s.onerror = () => fail(new Error('Could not load ' + src));
+    document.head.append(s);
+  });
+}
+function pickFile(accept) {
+  return new Promise(ok => {
+    const i = document.createElement('input');
+    i.type = 'file'; i.accept = accept;
+    i.onchange = () => ok(i.files[0] || null);
+    i.click();
+  });
+}
+
+/* ---------- sheet (CSV) import, matching Charlie's layout ---------- */
+function parseCSV(text) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+function splitLabel(label) {
+  // "lee 3 + 4" -> ["lee 3", "lee 4"]; "bird 1 + pablo 1" -> two names
+  const parts = String(label || '').split(/\s*(?:\+|,|&|\band\b)\s*/i).map(s => s.trim()).filter(Boolean);
+  let prefix = '';
+  return parts.map(p => {
+    if (/^\d+$/.test(p) && prefix) return prefix + ' ' + p;
+    const m = p.match(/^(.*?)\s*(\d+)$/);
+    if (m) prefix = m[1].trim();
+    return p;
+  });
+}
+function matchAreas(label, siteId) {
+  const areas = S.areas.filter(a => a.site_id === siteId);
+  return [...new Set(splitLabel(label).map(n => areas.find(a => norm(a.name) === norm(n))?.id).filter(Boolean))];
+}
+function sheetToRecords(text, siteId) {
+  const now = new Date();
+  let month = null, date = null;
+  const out = [];
+  for (const r of parseCSV(text)) {
+    const [a = '', b = '', c = '', d = '', e = ''] = r.map(x => x.trim());
+    if (!a) continue;
+    const mi = MONTHS.findIndex(m => a.toLowerCase().startsWith(m.slice(0, 3)) && /^[a-z]+$/i.test(a));
+    if (mi >= 0 && !b && !c) { month = mi; continue; }
+    const dm = a.match(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+(\d{1,2})/i) || a.match(/^(\d{1,2})(?:st|nd|rd|th)?$/i);
+    if (dm && month !== null) {
+      let y = now.getFullYear();
+      const day = +dm[dm.length - 1];
+      if (new Date(y, month, day) > now) y--;
+      date = ymd(new Date(y, month, day));
+      continue;
+    }
+    const full = a.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
+    if (full) { const y = +full[3] < 100 ? 2000 + +full[3] : +full[3]; date = ymd(new Date(y, full[2] - 1, +full[1])); continue; }
+    if (!date) continue;
+    out.push({
+      id: uuid(), site_id: siteId, work_date: date, person: a, area_label: b,
+      area_ids: matchAreas(b, siteId), hours: c === '' || isNaN(+c) ? null : +c,
+      tools: d, comments: e, created_by: S.me.id
+    });
+  }
+  return out;
+}
+
+/* ---------- map ---------- */
+const map = L.map('map', { zoomControl: false, attributionControl: true });
+const SAT = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const sat = L.tileLayer(SAT, { maxZoom: 21, maxNativeZoom: 19, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' }).addTo(map);
+const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 21, maxNativeZoom: 19, attribution: '© OpenStreetMap contributors' });
+L.control.layers({ Satellite: sat, 'Street map': osm }, null, { position: 'topright' }).addTo(map);
+L.control.zoom({ position: 'topright' }).addTo(map);
+L.control.scale({ imperial: false, position: 'topleft' }).addTo(map);
+map.setView([C.defaultView.lat, C.defaultView.lng], C.defaultView.zoom);
+map.on('zoomend', () => map.getContainer().classList.toggle('nolabels', map.getZoom() < 15));
+map.pm?.setGlobalOptions({ allowSelfIntersection: false, snappable: true, snapDistance: 15 });
+
+const areaGroup = L.featureGroup().addTo(map);
+const trackGroup = L.featureGroup().addTo(map);
+const previewGroup = L.featureGroup().addTo(map);
+const areaLayers = new Map();
+let editing = null, drawing = false, areasDirty = false;
+
+function styleFor(a) {
+  const st = ST[a.status] || { color: '#888' };
+  const sel = a.id === S.sel;
+  return { color: sel ? '#ffffff' : '#ff7a1a', weight: sel ? 5 : 3, fillColor: st.color, fillOpacity: sel ? 0.6 : 0.45 };
+}
+function renderAreas() {
+  if (editing || drawing) { areasDirty = true; return; }
+  areaGroup.clearLayers(); areaLayers.clear();
+  for (const a of of('areas')) {
+    L.geoJSON(a.geom, { style: () => styleFor(a) }).eachLayer(l => {
+      l.bindTooltip(esc(a.name), { permanent: true, direction: 'center', className: 'area-label' });
+      l.on('click', e => { L.DomEvent.stopPropagation(e); select(a.id); });
+      areaGroup.addLayer(l);
+      areaLayers.set(a.id, l);
+    });
+  }
+}
+const TRACK_COLORS = ['#00e5ff', '#ffe600', '#ff4fd8', '#7cff4f', '#ffffff'];
+function renderTracks() {
+  trackGroup.clearLayers();
+  const hidden = new Set(lsGet('cm-hidden-tracks') || []);
+  of('tracks').forEach((t, i) => {
+    if (hidden.has(t.id)) return;
+    L.geoJSON(t.geom, { style: { color: TRACK_COLORS[i % TRACK_COLORS.length], weight: 3, dashArray: '6 5' } })
+      .bindTooltip(esc(`${t.name || 'Track'} · ${t.person || ''}`))
+      .addTo(trackGroup);
+  });
+}
+map.on('click', () => { if (S.sel && !editing && !drawing) { S.sel = null; renderAll(); } });
+
+function select(id) {
+  if (editing || drawing) return;
+  S.sel = id;
+  if (S.sheet === 'min') S.sheet = 'half';
+  renderAll();
+}
+function fitB(b) {
+  if (!b?.isValid()) return;
+  const mobile = innerWidth < 900;
+  const sh = mobile ? $('#sheet').offsetHeight : 0;
+  map.fitBounds(b, { paddingTopLeft: [20, 20], paddingBottomRight: [mobile ? 80 : 20, sh + 20], maxZoom: 18 });
+}
+function fitSite() {
+  const s = site();
+  const b = areaGroup.getBounds();
+  if (b.isValid()) fitB(b);
+  else if (s?.center_lat != null) map.setView([s.center_lat, s.center_lng], s.zoom || 16);
+}
+
+/* ---------- sheet panel ---------- */
+function renderAll() { renderAreas(); renderTracks(); renderTop(); renderSheet(); }
+
+function renderTop() {
+  $('#siteName').textContent = site()?.name || 'Choose site';
+  $('#who').textContent = S.me ? S.me.name + (isAdmin() ? ' · admin' : '') : '';
+  $('#sheet').className = S.sheet;
+}
+
+function renderSheet() {
+  const b = $('#sheetBody');
+  if (S.sel && areaById(S.sel)) { b.innerHTML = areaView(areaById(S.sel)); return; }
+  S.sel = null;
+  const pend = of('edit_requests').filter(r => r.status === 'pending').length;
+  const tabs = [['records', 'Records'], ['areas', 'Areas'], ['tracks', 'Tracks'], ['requests', 'Requests' + (pend ? ` <b class="badge">${pend}</b>` : '')]];
+  b.innerHTML = `<nav class="tabs">${tabs.map(([k, l]) => `<button data-act="tab" data-id="${k}" class="${S.tab === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
+    <div class="tabbody">${{ records: recordsView, areas: areasView, tracks: tracksView, requests: requestsView }[S.tab]()}</div>`;
+}
+
+function recordRow(r, showArea = true) {
+  return `<li class="rec">
+    <div class="rec-main"><b>${esc(r.person)}</b>${showArea ? `<span>${esc(r.area_label || r.area_ids?.map(id => areaById(id)?.name).filter(Boolean).join(' + ') || '')}</span>` : ''}</div>
+    <div class="rec-sub">${r.hours != null ? `<span class="hrs">${num(r.hours)} h</span>` : ''}${r.tools ? `<span>${esc(r.tools)}</span>` : ''}</div>
+    ${r.comments ? `<p class="rec-note">${esc(r.comments)}</p>` : ''}
+    ${canEdit(r) ? `<button class="mini" data-act="edit-record" data-id="${esc(r.id)}" aria-label="Edit record">Edit</button>` : ''}
+  </li>`;
+}
+
+function weekStart(d = new Date()) { const x = new Date(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return ymd(x); }
+
+function recordsView() {
+  let recs = of('records');
+  const people = [...new Set(recs.map(r => r.person))].sort();
+  const wk = weekStart();
+  const thisWeek = recs.filter(r => r.work_date >= wk);
+  const wkHours = thisWeek.reduce((s, r) => s + (+r.hours || 0), 0);
+  if (S.person) recs = recs.filter(r => r.person === S.person);
+  if (S.q) { const q = S.q.toLowerCase(); recs = recs.filter(r => [r.person, r.area_label, r.tools, r.comments].join(' ').toLowerCase().includes(q)); }
+  recs.sort((a, b) => b.work_date.localeCompare(a.work_date) || String(a.person).localeCompare(b.person));
+  const byDate = new Map();
+  recs.forEach(r => { if (!byDate.has(r.work_date)) byDate.set(r.work_date, []); byDate.get(r.work_date).push(r); });
+  return `
+    <div class="stats"><div><strong>${num(wkHours)}</strong><span>hours this week</span></div><div><strong>${new Set(thisWeek.map(r => r.person)).size}</strong><span>people this week</span></div><div><strong>${of('records').length}</strong><span>records in total</span></div></div>
+    <div class="filters">
+      <select id="fPerson" aria-label="Filter by person"><option value="">Everyone</option>${people.map(p => `<option ${p === S.person ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
+      <input id="fQ" type="search" placeholder="Search area, tool, note" value="${esc(S.q)}" aria-label="Search records">
+      <button data-act="export-csv" class="ghost">Export CSV</button>
+    </div>
+    ${byDate.size ? [...byDate].map(([d, rs]) => `<h3 class="day">${fmtDate(d)} <small>${num(rs.reduce((s, r) => s + (+r.hours || 0), 0))} h</small></h3><ul class="recs">${rs.map(r => recordRow(r)).join('')}</ul>`).join('')
+      : `<p class="empty">No records yet. Tap <b>+ Record</b> to log today's work, or tap an area on the map.</p>`}`;
+}
+
+function areasView() {
+  const areas = of('areas').slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+  const byStatus = C.statuses.map(s => ({ ...s, ha: areas.filter(a => a.status === s.key).reduce((x, a) => x + hectares(a.geom), 0) })).filter(s => s.ha > 0);
+  const total = byStatus.reduce((s, x) => s + x.ha, 0);
+  const last = id => of('records').filter(r => r.area_ids?.includes(id)).sort((a, b) => b.work_date.localeCompare(a.work_date))[0];
+  return `
+    ${total ? `<div class="bar" role="img" aria-label="Area by status">${byStatus.map(s => `<span style="width:${(s.ha / total) * 100}%;background:${s.color}" title="${esc(s.label)}"></span>`).join('')}</div>
+    <ul class="legend">${byStatus.map(s => `<li><i style="background:${s.color}"></i>${esc(s.label)} <b>${num(s.ha)} ha</b></li>`).join('')}<li class="tot">Total <b>${num(total)} ha</b></li></ul>` : ''}
+    <div class="filters"><button data-act="draw" class="ghost">${isAdmin() ? 'Draw new area' : 'Suggest new area'}</button>${isAdmin() ? '<button data-act="import-areas" class="ghost">Import KML / GPX</button>' : ''}</div>
+    ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${ST[a.status]?.color || '#888'}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha</span><small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small></button></li>`; }).join('')}</ul>`
+      : `<p class="empty">No areas drawn for this site yet.${isAdmin() ? ' Draw them, or import the KML that Avenza exports (Map > Export features).' : ''}</p>`}`;
+}
+
+function tracksView() {
+  const hidden = new Set(lsGet('cm-hidden-tracks') || []);
+  const tr = of('tracks').slice().sort((a, b) => String(b.track_date).localeCompare(String(a.track_date)));
+  return `<div class="filters"><button data-act="track-upload" class="ghost">Upload GPX / KML</button><button data-act="rec-track" class="ghost">${rec ? 'Stop recording' : 'Record a track'}</button></div>
+    ${tr.length ? `<ul class="arealist">${tr.map(t => `<li class="trk"><label><input type="checkbox" data-act="track-toggle" data-id="${esc(t.id)}" ${hidden.has(t.id) ? '' : 'checked'}> <b>${esc(t.name || 'Track')}</b></label>
+      <span>${esc(t.person || '')} · ${t.track_date ? fmtShort(t.track_date) : ''} · ${num(lineKm(t.geom))} km</span>
+      <span class="act"><button class="mini" data-act="track-zoom" data-id="${esc(t.id)}">Show</button>${canEdit(t) ? `<button class="mini" data-act="track-del" data-id="${esc(t.id)}">Delete</button>` : ''}</span></li>`).join('')}</ul>`
+      : '<p class="empty">No tracks yet. Upload a GPX from your GPS or phone, or record one here while you walk.</p>'}`;
+}
+
+function requestsView() {
+  const rq = of('edit_requests').slice().sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || String(b.created_at).localeCompare(String(a.created_at)));
+  return rq.length ? `<ul class="recs">${rq.map(r => {
+    const a = r.area_id && areaById(r.area_id);
+    const what = a ? `Change to <b>${esc(a.name)}</b>` : `New area <b>${esc(r.proposed?.name || '')}</b>`;
+    return `<li class="rec req ${r.status}"><div class="rec-main">${what}<span class="pill ${r.status}">${r.status}</span></div>
+      <div class="rec-sub"><span>from ${esc(r.requested_by)}</span>${r.proposed?.status ? `<span>${esc(ST[r.proposed.status]?.label || r.proposed.status)}</span>` : ''}</div>
+      ${r.note ? `<p class="rec-note">${esc(r.note)}</p>` : ''}
+      <span class="act"><button class="mini" data-act="req-show" data-id="${esc(r.id)}">Show</button>
+      ${isAdmin() && r.status === 'pending' ? `<button class="mini ok" data-act="req-approve" data-id="${esc(r.id)}">Approve</button><button class="mini" data-act="req-reject" data-id="${esc(r.id)}">Reject</button>` : ''}</span></li>`;
+  }).join('')}</ul>` : `<p class="empty">No edit requests. When crew suggest a change to an area it shows here${isAdmin() ? ' for you to approve' : ''}.</p>`;
+}
+
+function areaView(a) {
+  const recs = of('records').filter(r => r.area_ids?.includes(a.id)).sort((x, y) => y.work_date.localeCompare(x.work_date));
+  const hrs = recs.reduce((s, r) => s + (+r.hours || 0), 0);
+  const st = ST[a.status];
+  return `<div class="areahead"><i style="background:${st?.color || '#888'}"></i><h2>${esc(a.name)}</h2><button class="x" data-act="close-area" aria-label="Close">×</button></div>
+    <p class="meta">${esc(st?.label || 'No status')} · ${num(hectares(a.geom))} ha · ${recs.length} record${recs.length === 1 ? '' : 's'}, ${num(hrs)} h${recs[0] ? ` · last worked ${fmtShort(recs[0].work_date)}` : ''}</p>
+    ${isAdmin() ? `<label class="inline">Status <select data-act="set-status" data-id="${esc(a.id)}">${C.statuses.map(s => `<option value="${s.key}" ${s.key === a.status ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>` : ''}
+    ${a.notes ? `<p class="rec-note">${esc(a.notes)}</p>` : ''}
+    <div class="filters">
+      <button class="primary" data-act="add-record">+ Record here</button>
+      <button class="ghost" data-act="edit-area" data-id="${esc(a.id)}">${isAdmin() ? 'Edit details' : 'Suggest change'}</button>
+      <button class="ghost" data-act="edit-shape" data-id="${esc(a.id)}">${isAdmin() ? 'Edit shape' : 'Suggest new shape'}</button>
+    </div>
+    ${recs.length ? `<ul class="recs">${recs.map(r => `<li class="day-in">${fmtShort(r.work_date)}</li>` + recordRow(r, false)).join('')}</ul>` : '<p class="empty">Nothing logged here yet.</p>'}`;
+}
+
+/* ---------- modal + forms ---------- */
+function modal(html, onSubmit) {
+  const m = $('#modal');
+  $('#modalCard').innerHTML = html;
+  m.hidden = false;
+  const f = $('#modalCard form');
+  setTimeout(() => f?.querySelector('input:not([type=hidden]),select,textarea')?.focus({ preventScroll: true }), 50);
+  return new Promise(ok => {
+    const done = v => { m.hidden = true; $('#modalCard').innerHTML = ''; ok(v); };
+    f?.addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = f.querySelector('button.primary');
+      if (btn) btn.disabled = true;
+      try { const r = await onSubmit?.(new FormData(f), f); if (r !== false) done(true); }
+      catch (err) { toast(err.message || String(err)); }
+      finally { if (btn) btn.disabled = false; }
+    });
+    $('#modalCard').querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => done(false)));
+    m.onclick = e => { if (e.target === m) done(false); };
+  });
+}
+const ask = (msg, yes = 'Yes') => modal(`<form><p>${msg}</p><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">${esc(yes)}</button></div></form>`, () => true);
+
+function peopleList() {
+  return [...new Set([...S.members.map(m => m.name), ...S.records.map(r => r.person)])].filter(Boolean).sort();
+}
+
+async function openRecordForm(r = {}) {
+  const isNew = !r.id;
+  const areas = of('areas').slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+  const selIds = new Set(r.area_ids || []);
+  const selNames = new Set([...selIds].map(id => norm(areaById(id)?.name)));
+  const extra = splitLabel(r.area_label).filter(n => !selNames.has(norm(n))).join(' + ');
+  const html = `<form><h2>${isNew ? 'Log work' : 'Edit record'}</h2>
+    <div class="row"><label>Date <input type="date" name="work_date" required value="${esc(r.work_date || today())}"></label>
+    <label>Who <input name="person" list="dlPeople" required autocomplete="off" value="${esc(r.person ?? S.me.name)}"></label></div>
+    <fieldset><legend>Areas worked</legend><div class="chips">${areas.map(a => `<label class="chip"><input type="checkbox" name="area" value="${esc(a.id)}" ${selIds.has(a.id) ? 'checked' : ''}><span><i style="background:${ST[a.status]?.color || '#888'}"></i>${esc(a.name)}</span></label>`).join('') || '<small>No areas on the map yet.</small>'}</div></fieldset>
+    <label>Other area or job <input name="extra" placeholder="e.g. survey, extraction rack" value="${esc(extra)}"></label>
+    <div class="row"><label>Hours <input type="number" name="hours" step="0.25" min="0" max="24" inputmode="decimal" value="${esc(r.hours ?? C.defaultHours)}"></label>
+    <label>Tools <input name="tools" list="dlTools" autocomplete="off" value="${esc(r.tools || '')}"></label></div>
+    <label>Comments <textarea name="comments" rows="2">${esc(r.comments || '')}</textarea></label>
+    ${isNew ? '<label>GPS track (optional) <input type="file" name="gpx" accept=".gpx,.kml,.kmz,.geojson,.json"></label>' : ''}
+    <div class="actions">${!isNew && canEdit(r) ? '<button type="button" class="danger" id="delRec">Delete</button>' : ''}<button type="button" data-close>Cancel</button><button class="primary">Save</button></div></form>`;
+  const p = modal(html, async fd => {
+    const ids = fd.getAll('area');
+    const names = ids.map(id => areaById(id)?.name).filter(Boolean);
+    const ex = String(fd.get('extra') || '').trim();
+    const hours = fd.get('hours');
+    const row = {
+      id: r.id || uuid(), site_id: S.siteId, work_date: fd.get('work_date'), person: String(fd.get('person')).trim(),
+      area_ids: ids, area_label: [...names, ...(ex ? [ex] : [])].join(' + '), hours: hours === '' ? null : +hours,
+      tools: String(fd.get('tools') || '').trim(), comments: String(fd.get('comments') || '').trim(), created_by: r.created_by || S.me.id
+    };
+    await save('records', row, !isNew);
+    const file = fd.get('gpx');
+    if (file && file.size) await importTracks(file, { record_id: row.id, person: row.person, track_date: row.work_date });
+  });
+  $('#delRec')?.addEventListener('click', async () => {
+    $('#modal').hidden = true;
+    if (await ask('Delete this record?', 'Delete')) await removeRow('records', r.id);
+  });
+  return p;
+}
+
+async function openAreaForm(a = {}, geom = null) {
+  const isNew = !a.id;
+  const admin = isAdmin();
+  return modal(`<form><h2>${isNew ? 'New area' : esc(a.name)}</h2>
+    <label>Name <input name="name" required value="${esc(a.name || '')}" placeholder="e.g. pablo 4"></label>
+    <label>Status <select name="status">${C.statuses.map(s => `<option value="${s.key}" ${s.key === (a.status || 'todo') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
+    <label>Notes <textarea name="notes" rows="2">${esc(a.notes || '')}</textarea></label>
+    ${admin ? '' : '<label>Why the change? <input name="note" placeholder="Message for Charlie"></label>'}
+    <div class="actions">${!isNew && admin ? '<button type="button" class="danger" id="delArea">Delete area</button>' : ''}<button type="button" data-close>Cancel</button><button class="primary">${admin ? 'Save' : 'Send request'}</button></div></form>`,
+  async fd => {
+    const proposed = { name: String(fd.get('name')).trim(), status: fd.get('status'), notes: String(fd.get('notes') || '').trim() };
+    if (geom) proposed.geom = geom;
+    if (admin) {
+      const row = { ...(isNew ? { id: uuid(), site_id: S.siteId, created_at: new Date().toISOString() } : {}), ...proposed, updated_by: S.me.name, updated_at: new Date().toISOString() };
+      if (isNew) await save('areas', row);
+      else await patch('areas', a.id, row);
+    } else {
+      await save('edit_requests', { id: uuid(), site_id: S.siteId, area_id: a.id || null, proposed: { ...(isNew ? {} : { geom: a.geom }), ...proposed }, note: String(fd.get('note') || ''), requested_by: S.me.name, status: 'pending', created_by: S.me.id });
+      toast('Sent to the site admin to approve');
+    }
+  }).finally(() => { if (drawing) { drawing = false; flushAreas(); } });
+}
+document.addEventListener('click', async e => {
+  if (e.target.id !== 'delArea') return;
+  const id = S.sel;
+  $('#modal').hidden = true;
+  if (id && await ask(`Delete area <b>${esc(areaById(id)?.name)}</b>? Its records are kept.`, 'Delete')) { S.sel = null; await removeRow('areas', id); }
+});
+
+/* ---------- writes ---------- */
+function upsertLocal(t, row) {
+  const k = pk(t), i = S[t].findIndex(r => r[k] === row[k]);
+  if (i >= 0) S[t][i] = { ...S[t][i], ...row }; else S[t].push(row);
+}
+async function run(p) {
+  try {
+    const r = await p;
+    if (r?.queued) toast('No signal: saved on this phone, it will upload when you are back in signal');
+  } catch (e) {
+    toast('Could not save: ' + (e.message || e));
+    await reload();
+    throw e;
+  }
+}
+async function save(t, row, exists = S[t].some(r => r[pk(t)] === row[pk(t)])) {
+  upsertLocal(t, row); renderAll();
+  await run(exists ? store.update(t, row[pk(t)], row) : store.insert(t, row));
+}
+async function patch(t, id, p) {
+  upsertLocal(t, { [pk(t)]: id, ...p }); renderAll();
+  await run(store.update(t, id, p));
+}
+async function removeRow(t, id) {
+  S[t] = S[t].filter(r => r[pk(t)] !== id); renderAll();
+  await run(store.remove(t, id));
+}
+
+/* ---------- drawing and shape editing ---------- */
+function flushAreas() { if (areasDirty) { areasDirty = false; } renderAreas(); }
+function startDraw() {
+  if (!map.pm) return toast('Drawing tools did not load');
+  drawing = true;
+  S.sheet = 'min'; renderTop();
+  showBar('Tap the map to place corners. Tap the first point to finish.', [['Cancel', () => { map.pm.disableDraw(); drawing = false; hideBar(); flushAreas(); }]]);
+  map.pm.enableDraw('Polygon', { finishOn: null, templineStyle: { color: '#ff7a1a' }, hintlineStyle: { color: '#ff7a1a', dashArray: '5 5' }, pathOptions: { color: '#ff7a1a', fillOpacity: 0.3 } });
+}
+map.on('pm:create', e => {
+  const geom = e.layer.toGeoJSON().geometry;
+  map.removeLayer(e.layer);
+  hideBar();
+  openAreaForm({}, geom);
+});
+function startShapeEdit(id) {
+  const l = areaLayers.get(id);
+  if (!l || !l.pm) return;
+  editing = { id, l };
+  S.sheet = 'min'; renderTop();
+  l.unbindTooltip();
+  l.pm.enable({ allowSelfIntersection: false, snappable: true });
+  showBar('Drag the white points. Tap a point to remove it; drag a midpoint to add one.', [
+    ['Cancel', () => endEdit()],
+    [isAdmin() ? 'Save shape' : 'Send request', async () => {
+      const geom = l.toGeoJSON().geometry;
+      const a = areaById(id);
+      endEdit();
+      if (isAdmin()) await patch('areas', id, { geom, updated_by: S.me.name, updated_at: new Date().toISOString() });
+      else {
+        await modal(`<form><h2>Suggest new shape for ${esc(a.name)}</h2><label>Note for the admin <input name="note" placeholder="e.g. boundary is actually along the ditch"></label><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Send request</button></div></form>`,
+          fd => save('edit_requests', { id: uuid(), site_id: S.siteId, area_id: id, proposed: { name: a.name, status: a.status, notes: a.notes, geom }, note: String(fd.get('note') || ''), requested_by: S.me.name, status: 'pending', created_by: S.me.id }));
+        toast('Sent to the site admin to approve');
+      }
+    }, true]
+  ]);
+}
+function endEdit() { editing?.l.pm.disable(); editing = null; hideBar(); S.sheet = 'half'; renderAll(); }
+function showBar(text, buttons) {
+  const b = $('#editBar');
+  b.innerHTML = `<span>${esc(text)}</span>`;
+  buttons.forEach(([label, fn, primary]) => {
+    const btn = document.createElement('button');
+    btn.textContent = label; if (primary) btn.className = 'primary';
+    btn.onclick = fn; b.append(btn);
+  });
+  b.hidden = false;
+}
+function hideBar() { $('#editBar').hidden = true; }
+
+/* ---------- requests ---------- */
+function showRequest(r) {
+  previewGroup.clearLayers();
+  if (!r.proposed?.geom) return;
+  const l = L.geoJSON(r.proposed.geom, { style: { color: '#00e5ff', weight: 3, dashArray: '8 6', fillOpacity: 0.15 } }).addTo(previewGroup);
+  S.sheet = 'min'; renderTop();
+  fitB(l.getBounds());
+  setTimeout(() => previewGroup.clearLayers(), 15000);
+}
+async function decide(r, ok) {
+  if (ok) {
+    const p = { ...r.proposed, updated_by: S.me.name, updated_at: new Date().toISOString() };
+    if (r.area_id && areaById(r.area_id)) await patch('areas', r.area_id, p);
+    else await save('areas', { id: uuid(), site_id: r.site_id, status: 'todo', ...p });
+  }
+  await patch('edit_requests', r.id, { status: ok ? 'approved' : 'rejected', decided_at: new Date().toISOString() });
+  previewGroup.clearLayers();
+}
+
+/* ---------- tracks: import, record ---------- */
+async function importTracks(file, extra = {}) {
+  const g = await readGeoFile(file);
+  if (!g.lines.length) { toast('No tracks found in that file'); return; }
+  const rows = g.lines.map((l, i) => ({
+    id: uuid(), site_id: S.siteId, name: l.name || file.name.replace(/\.\w+$/, '') + (g.lines.length > 1 ? ' ' + (i + 1) : ''),
+    person: S.me.name, track_date: today(), geom: l.geom, created_by: S.me.id, ...extra
+  }));
+  rows.forEach(r => upsertLocal('tracks', r)); renderAll();
+  await run(store.insert('tracks', rows));
+  fitB(L.geoJSON(rows.map(r => r.geom)).getBounds());
+  toast(`Added ${rows.length} track${rows.length > 1 ? 's' : ''}`);
+}
+
+let rec = null, locWatch = null, meMarker = null, meAcc = null, firstFix = false;
+function showMe(p) {
+  const ll = [p.coords.latitude, p.coords.longitude];
+  if (!meMarker) {
+    meAcc = L.circle(ll, { radius: p.coords.accuracy, color: '#2a8cff', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
+    meMarker = L.circleMarker(ll, { radius: 8, color: '#fff', weight: 3, fillColor: '#2a8cff', fillOpacity: 1, interactive: false }).addTo(map);
+  } else { meMarker.setLatLng(ll); meAcc.setLatLng(ll).setRadius(p.coords.accuracy); }
+  if (!firstFix) { firstFix = true; map.setView(ll, Math.max(map.getZoom(), 17)); }
+}
+function geoErr(e) { toast(e.code === 1 ? 'Location permission is off for this site. Turn it on in your browser settings.' : 'Could not get your location'); }
+function toggleLocate() {
+  if (!navigator.geolocation) return toast('This browser has no GPS access');
+  if (locWatch != null) {
+    navigator.geolocation.clearWatch(locWatch); locWatch = null; firstFix = false;
+    meMarker?.remove(); meAcc?.remove(); meMarker = meAcc = null;
+  } else {
+    locWatch = navigator.geolocation.watchPosition(showMe, geoErr, { enableHighAccuracy: true, maximumAge: 5000 });
+  }
+  $('#locBtn').classList.toggle('on', locWatch != null);
+}
+async function toggleRecord() {
+  if (rec) {
+    navigator.geolocation.clearWatch(rec.watch);
+    rec.wake?.release?.().catch(() => {});
+    const pts = rec.pts;
+    rec.line.remove(); rec = null;
+    $('#trkBtn').classList.remove('on'); $('#trkBtn span').textContent = 'Track';
+    localStorage.removeItem('cm-rec');
+    renderSheet();
+    if (pts.length < 2) return toast('Track too short to save');
+    await saveTrackForm({ type: 'LineString', coordinates: pts });
+    return;
+  }
+  if (!navigator.geolocation) return toast('This browser has no GPS access');
+  rec = { pts: [], line: L.polyline([], { color: '#00e5ff', weight: 4 }).addTo(map) };
+  try { rec.wake = await navigator.wakeLock?.request('screen'); } catch { /* not supported */ }
+  rec.watch = navigator.geolocation.watchPosition(p => {
+    showMe(p);
+    if (!rec || p.coords.accuracy > 35) return;
+    const pt = [+p.coords.longitude.toFixed(7), +p.coords.latitude.toFixed(7)];
+    const last = rec.pts.at(-1);
+    if (last && dist(last, pt) < 4) return;
+    rec.pts.push(pt); rec.line.addLatLng([pt[1], pt[0]]);
+    lsSet('cm-rec', { site: S.siteId, pts: rec.pts });
+    $('#trkBtn span').textContent = num(lineKm({ type: 'LineString', coordinates: rec.pts })) + ' km';
+  }, geoErr, { enableHighAccuracy: true, maximumAge: 0 });
+  $('#trkBtn').classList.add('on');
+  toast('Recording. Keep this screen open: phones pause GPS when the screen locks.');
+  renderSheet();
+}
+function saveTrackForm(geom) {
+  return modal(`<form><h2>Save track</h2><p class="meta">${num(lineKm(geom))} km</p>
+    <label>Name <input name="name" required value="${esc('Walk ' + fmtShort(today()))}"></label>
+    <div class="row"><label>Who <input name="person" list="dlPeople" value="${esc(S.me.name)}"></label><label>Date <input type="date" name="track_date" value="${today()}"></label></div>
+    <div class="actions"><button type="button" data-close>Discard</button><button class="primary">Save</button></div></form>`,
+  fd => save('tracks', { id: uuid(), site_id: S.siteId, name: fd.get('name'), person: fd.get('person'), track_date: fd.get('track_date'), geom, created_by: S.me.id }));
+}
+
+/* ---------- offline map download ---------- */
+async function cacheView() {
+  if (!('caches' in self)) return toast('This browser cannot store maps offline');
+  const b = map.getBounds(), z0 = Math.max(13, map.getZoom() - 2), z1 = 19;
+  const urls = [];
+  for (let z = z0; z <= z1; z++) {
+    const n = 2 ** z;
+    const tx = lng => Math.floor((lng + 180) / 360 * n);
+    const ty = lat => Math.floor((1 - Math.log(Math.tan(rad(lat)) + 1 / Math.cos(rad(lat))) / Math.PI) / 2 * n);
+    for (let x = tx(b.getWest()); x <= tx(b.getEast()); x++)
+      for (let y = ty(b.getNorth()); y <= ty(b.getSouth()); y++) urls.push(SAT.replace('{z}', z).replace('{x}', x).replace('{y}', y));
+  }
+  if (urls.length > 3000) return toast(`That is ${urls.length} map tiles. Zoom in closer to the site first.`);
+  if (!await ask(`Save satellite imagery for this view (${urls.length} tiles) so it works with no signal?`, 'Save map')) return;
+  const cache = await caches.open('cm-tiles-v1');
+  let done = 0, fail = 0;
+  const work = urls.slice();
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (work.length) {
+      const u = work.pop();
+      try { if (!await cache.match(u)) await cache.put(u, await fetch(u, { mode: 'no-cors' })); } catch { fail++; }
+      done++;
+      if (done % 20 === 0) toast(`Saving map… ${Math.round(done / urls.length * 100)}%`, 60000);
+    }
+  }));
+  toast(fail ? `Saved, but ${fail} tiles failed` : 'Map saved for offline use');
+}
+
+/* ---------- menu ---------- */
+async function openMenu() {
+  const sites = S.sites.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const admin = isAdmin();
+  const html = `<form><h2>Menu</h2>
+    <h3>Site</h3><div class="chips">${sites.map(s => `<button type="button" class="chipbtn ${s.id === S.siteId ? 'on' : ''}" data-site="${esc(s.id)}">${esc(s.name)}</button>`).join('')}</div>
+    ${admin ? '<button type="button" class="ghost" data-m="new-site">Add a site here</button>' : ''}
+    <h3>Map</h3>
+    <button type="button" class="ghost" data-m="offline">Save this view for offline</button>
+    ${admin ? '<button type="button" class="ghost" data-m="import-areas">Import areas from Avenza (KML / KMZ / GPX)</button>' : ''}
+    <h3>Records</h3>
+    ${admin ? '<button type="button" class="ghost" data-m="import-sheet">Import old records from the spreadsheet (CSV)</button>' : ''}
+    <button type="button" class="ghost" data-m="export">Export records (CSV)</button>
+    <h3>Crew</h3>
+    <ul class="crew">${S.members.slice().sort((a, b) => a.name.localeCompare(b.name)).map(m => `<li>${esc(m.name)} <span>${m.role}</span>${admin && m.user_id !== S.me.id ? `<button type="button" class="mini" data-role="${esc(m.user_id)}">${m.role === 'admin' ? 'Make crew' : 'Make admin'}</button>` : ''}</li>`).join('')}</ul>
+    <button type="button" class="ghost" data-m="rename">Change my name (${esc(S.me.name)})</button>
+    <button type="button" class="ghost" data-m="signout">${store.demo ? 'Reset demo' : 'Sign out on this phone'}</button>
+    <div class="actions"><button type="button" data-close>Close</button></div></form>`;
+  const p = modal(html);
+  const card = $('#modalCard');
+  card.addEventListener('click', async e => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.site) { $('#modal').hidden = true; setSite(t.dataset.site, true); }
+    if (t.dataset.role) { const m = S.members.find(x => x.user_id === t.dataset.role); await patch('members', m.user_id, { role: m.role === 'admin' ? 'crew' : 'admin' }); $('#modal').hidden = true; openMenu(); }
+    const act = t.dataset.m; if (!act) return;
+    $('#modal').hidden = true;
+    ({
+      'new-site': newSite, offline: cacheView, 'import-areas': importAreas, 'import-sheet': importSheet, export: exportCSV,
+      rename: renameMe, signout: signOut
+    })[act]?.();
+  });
+  return p;
+}
+function newSite() {
+  return modal(`<form><h2>Add a site</h2><p class="meta">The map opens here for this site. Move the map first if needed.</p><label>Site name <input name="name" required></label><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Add</button></div></form>`, async fd => {
+    const c = map.getCenter();
+    const s = { id: uuid(), name: String(fd.get('name')).trim(), center_lat: c.lat, center_lng: c.lng, zoom: map.getZoom() };
+    await save('sites', s);
+    setSite(s.id);
+  });
+}
+function renameMe() {
+  return modal(`<form><h2>Your name</h2><label>Name <input name="name" required value="${esc(S.me.name)}"></label><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Save</button></div></form>`, async fd => {
+    const name = String(fd.get('name')).trim();
+    await patch('members', S.me.id, { name });
+    S.me.name = name; renderTop();
+  });
+}
+async function signOut() {
+  if (!await ask(store.demo ? 'Clear all demo data and start again?' : 'Sign out on this phone? You will need the crew code to get back in.', store.demo ? 'Reset' : 'Sign out')) return;
+  await store.signOut(); localStorage.removeItem('cm-demo-seeded'); location.reload();
+}
+async function importAreas() {
+  const f = await pickFile('.kml,.kmz,.gpx,.geojson,.json');
+  if (!f) return;
+  try {
+    const g = await readGeoFile(f);
+    if (!g.polygons.length && !g.lines.length) return toast('No shapes found in that file');
+    const existing = new Set(of('areas').map(a => norm(a.name)));
+    const fresh = g.polygons.filter(p => !p.name || !existing.has(norm(p.name)));
+    const ok = await ask(`Found <b>${g.polygons.length}</b> area${g.polygons.length === 1 ? '' : 's'}${g.polygons.length - fresh.length ? ` (${g.polygons.length - fresh.length} already on the map, skipped)` : ''} and <b>${g.lines.length}</b> line${g.lines.length === 1 ? '' : 's'}/track${g.lines.length === 1 ? '' : 's'} in ${esc(f.name)}. Add them to <b>${esc(site().name)}</b>?`, 'Import');
+    if (!ok) return;
+    const rows = fresh.map((p, i) => ({ id: uuid(), site_id: S.siteId, name: p.name || `area ${of('areas').length + i + 1}`, status: 'todo', notes: '', geom: p.geom, updated_by: S.me.name, updated_at: new Date().toISOString() }));
+    if (rows.length) { rows.forEach(r => upsertLocal('areas', r)); renderAll(); await run(store.insert('areas', rows)); }
+    if (g.lines.length) await importTracks(f);
+    fitSite();
+    toast(`Imported ${rows.length} areas. Set their colours from the Areas tab.`);
+  } catch (e) { toast(e.message); }
+}
+async function importSheet() {
+  const f = await pickFile('.csv,text/csv');
+  if (!f) return;
+  const recs = sheetToRecords(await f.text(), S.siteId);
+  if (!recs.length) return toast('No records found. Export one tab of the sheet as CSV and try again.');
+  const key = r => [r.work_date, norm(r.person), norm(r.area_label)].join('|');
+  const have = new Set(of('records').map(key));
+  const fresh = recs.filter(r => !have.has(key(r)));
+  const dates = recs.map(r => r.work_date).sort();
+  if (!await ask(`Found <b>${recs.length}</b> records from ${fmtShort(dates[0])} to ${fmtShort(dates.at(-1))}. ${recs.length - fresh.length ? `${recs.length - fresh.length} are already here. ` : ''}Import <b>${fresh.length}</b> into <b>${esc(site().name)}</b>?<br><small>Check the dates look right: the sheet has no year, so the most recent past year is assumed.</small>`, 'Import')) return;
+  await bulkRecords(fresh);
+  toast(`Imported ${fresh.length} records`);
+}
+async function bulkRecords(rows) {
+  rows.forEach(r => upsertLocal('records', r)); renderAll();
+  await run(store.insert('records', rows));
+}
+function exportCSV() {
+  const recs = of('records').slice().sort((a, b) => a.work_date.localeCompare(b.work_date));
+  const q = v => /[",\n]/.test(String(v ?? '')) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? '');
+  const lines = [['date', 'person', 'area', 'hours', 'tools', 'comments'].join(','), ...recs.map(r => [r.work_date, r.person, r.area_label, r.hours, r.tools, r.comments].map(q).join(','))];
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+  a.download = `${(site()?.name || 'site').toLowerCase().replace(/\s+/g, '-')}-records-${today()}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ---------- events ---------- */
+const ACTIONS = {
+  tab: id => { S.tab = id; renderSheet(); },
+  'sel-area': id => { select(id); const l = areaLayers.get(id); if (l) fitB(l.getBounds()); },
+  'close-area': () => { S.sel = null; renderAll(); },
+  'add-record': () => openRecordForm({ area_ids: S.sel ? [S.sel] : [] }),
+  'edit-record': id => openRecordForm(S.records.find(r => r.id === id)),
+  'edit-area': id => openAreaForm(areaById(id)),
+  'edit-shape': id => startShapeEdit(id),
+  draw: () => startDraw(),
+  'import-areas': () => importAreas(),
+  'export-csv': () => exportCSV(),
+  'track-upload': async () => { const f = await pickFile('.gpx,.kml,.kmz,.geojson,.json'); if (f) importTracks(f).catch(e => toast(e.message)); },
+  'rec-track': () => toggleRecord(),
+  'track-zoom': id => { const t = S.tracks.find(x => x.id === id); if (t) { S.sheet = 'min'; renderTop(); fitB(L.geoJSON(t.geom).getBounds()); } },
+  'track-del': async id => { if (await ask('Delete this track?', 'Delete')) removeRow('tracks', id); },
+  'req-show': id => showRequest(S.edit_requests.find(r => r.id === id)),
+  'req-approve': id => decide(S.edit_requests.find(r => r.id === id), true),
+  'req-reject': id => decide(S.edit_requests.find(r => r.id === id), false)
+};
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || el.tagName === 'SELECT' || el.type === 'checkbox') return;
+  ACTIONS[el.dataset.act]?.(el.dataset.id, el);
+});
+document.addEventListener('change', e => {
+  const el = e.target;
+  if (el.dataset?.act === 'set-status') patch('areas', el.dataset.id, { status: el.value, updated_by: S.me.name, updated_at: new Date().toISOString() });
+  if (el.dataset?.act === 'track-toggle') {
+    const h = new Set(lsGet('cm-hidden-tracks') || []);
+    el.checked ? h.delete(el.dataset.id) : h.add(el.dataset.id);
+    lsSet('cm-hidden-tracks', [...h]); renderTracks();
+  }
+  if (el.id === 'fPerson') { S.person = el.value; renderSheet(); }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'fQ') {
+    S.q = e.target.value;
+    clearTimeout(ACTIONS.qh);
+    ACTIONS.qh = setTimeout(() => { renderSheet(); const i = $('#fQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250);
+  }
+});
+$('#handle').addEventListener('click', () => { S.sheet = { min: 'half', half: 'full', full: 'min' }[S.sheet]; renderTop(); });
+$('#siteBtn').addEventListener('click', openMenu);
+$('#menuBtn').addEventListener('click', openMenu);
+$('#addRec').addEventListener('click', () => openRecordForm({ area_ids: S.sel ? [S.sel] : [] }));
+$('#locBtn').addEventListener('click', toggleLocate);
+$('#trkBtn').addEventListener('click', toggleRecord);
+$('#drawBtn').addEventListener('click', startDraw);
+addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) $('#modalCard [data-close]')?.click(); });
+
+/* ---------- live data ---------- */
+function onChange(t, type, row) {
+  if (!S[t] || !row) return;
+  if (type === 'DELETE') S[t] = S[t].filter(r => r[pk(t)] !== row[pk(t)]);
+  else upsertLocal(t, row);
+  if (t === 'members' && row.user_id === S.me?.id && type !== 'DELETE') { S.me.role = row.role; S.me.name = row.name; }
+  clearTimeout(onChange.h); onChange.h = setTimeout(renderAll, 80);
+}
+async function reload() {
+  const lists = await Promise.all(TABLES.map(t => store.list(t)));
+  TABLES.forEach((t, i) => { S[t] = lists[i]; });
+  const m = S.members.find(x => x.user_id === S.me?.id);
+  if (m) { S.me.role = m.role; S.me.name = m.name; }
+  if (!site()) S.siteId = (S.sites.find(s => s.id === lsGet('cm-site')) || S.sites[0])?.id || null;
+  renderAll();
+}
+function setSite(id, fit) {
+  S.siteId = id; S.sel = null; lsSet('cm-site', id);
+  renderAll();
+  if (fit) fitSite();
+}
+function setSync(s) {
+  const el = $('#sync');
+  const [k, v] = s.split(':');
+  el.className = 'sync ' + k;
+  el.textContent = { live: 'Live', offline: 'Offline', queued: `${v} to upload`, connecting: 'Connecting', demo: 'Demo', error: 'Sync issue' }[k] || s;
+  if (k === 'error') toast('A queued change was refused by the server: ' + s.slice(6), 8000);
+}
+
+function join() {
+  return new Promise(ok => {
+    const j = $('#join');
+    j.hidden = false;
+    if (store.demo) { $('#joinCode').required = false; $('#joinCode').closest('label').hidden = true; }
+    $('#joinForm').onsubmit = async e => {
+      e.preventDefault();
+      const btn = $('#joinForm button'); btn.disabled = true;
+      try {
+        const me = await store.join($('#joinName').value.trim(), $('#joinCode').value.trim());
+        if (!me) throw new Error('Could not join');
+        j.hidden = true; ok(me);
+      } catch (err) {
+        $('#joinErr').textContent = /code/i.test(err.message) ? 'That crew code is not right. Check with Charlie.' : err.message;
+      } finally { btn.disabled = false; }
+    };
+  });
+}
+
+async function boot() {
+  try { store = await createStore(C); }
+  catch (e) { $('#loading').textContent = 'Could not start: ' + e.message + '. Check your signal and reload.'; return; }
+  $('#loading').hidden = true;
+  document.title = C.appName;
+  $('#demoBanner').hidden = !store.demo;
+  store.onStatus(setSync);
+  S.me = await store.me() || await join();
+  store.subscribe(onChange);
+  await reload();
+  // Demo: load the sample sheet once so there is history to look at.
+  if (store.demo && !lsGet('cm-demo-seeded') && S.siteId) {
+    lsSet('cm-demo-seeded', true);
+    try { const txt = await (await fetch('samples/mynydd-ddu-sheet.csv')).text(); await bulkRecords(sheetToRecords(txt, S.siteId)); } catch { /* no sample */ }
+  }
+  fitSite();
+  const saved = lsGet('cm-rec');
+  if (saved?.pts?.length > 1) {
+    localStorage.removeItem('cm-rec');
+    if (await ask('A track you were recording was not saved. Save it now?', 'Save track')) saveTrackForm({ type: 'LineString', coordinates: saved.pts });
+  }
+  addEventListener('online', reload);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { store.flush(); reload(); } });
+  document.body.insertAdjacentHTML('beforeend', `<datalist id="dlTools">${C.tools.map(t => `<option value="${esc(t)}">`).join('')}</datalist>`);
+  const dl = () => { $('#dlPeople').innerHTML = peopleList().map(p => `<option value="${esc(p)}">`).join(''); };
+  dl(); setInterval(dl, 10000);
+}
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+boot();
+}

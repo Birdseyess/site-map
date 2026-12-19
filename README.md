@@ -1,0 +1,61 @@
+# Site map
+
+A phone-friendly web app that puts the work areas and the daily record sheet together on one live map.
+
+- **Map**: satellite imagery with each area drawn in its status colour, showing its size in hectares.
+- **Records**: tap an area, then **+ Record here**. Enter date, who, hours, tools and comments. This replaces the spreadsheet; **Export CSV** gets it back out.
+- **Live**: when anyone saves, everyone else sees it straight away. No re-sharing like Avenza.
+- **Editing areas**: admins (Charlie) draw and reshape areas directly. Crew can **suggest** a new area or shape; it goes to the **Requests** tab for an admin to approve.
+- **GPS**: the locate button shows where you are. **Track** records a walk. You can also upload a GPX/KML from a GPS unit or another app, either in the Tracks tab or attached to a record.
+- **No signal**: records save on the phone and upload when there's signal again (the top bar shows "2 to upload"). Map imagery you've viewed is kept, and **Menu → Save this view for offline** downloads the whole site beforehand.
+- **Sites**: one per spreadsheet tab (Mynydd Ddu, Dalarwen…), switched from the site name at the top.
+
+## Try it now (demo mode)
+
+With `config.js` left blank it runs in demo mode: data stays in that one browser, using sample shapes and the November sheet records.
+
+```
+cd "Charlie Map"
+python3 -m http.server 8765
+```
+Open http://localhost:8765.
+
+## Make it live (about 20 minutes, free)
+
+### 1. Database: Supabase (free tier)
+1. Create an account and a new project at https://supabase.com. Pick the London region.
+2. **Authentication → Sign In / Providers**: turn on **Allow anonymous sign-ins**. Crew don't need email accounts: they join with their name and a crew code.
+3. **SQL Editor → New query**: paste all of `supabase/schema.sql`. **First change the two codes at the bottom** (`crew_code` for the crew, `admin_code` for Charlie only), then press **Run**.
+4. **Project Settings → API**: copy the **Project URL** and the **anon public** key into `config.js`.
+
+### 2. Hosting (it needs https for GPS to work)
+The easiest option is **Netlify Drop** (https://app.netlify.com/drop): drag the whole `Charlie Map` folder onto the page and you get a link. GitHub Pages or Cloudflare Pages work too. After changing any file, drag the folder on again.
+
+### 3. Getting the crew on
+- Send the link and the crew code. Each person opens it, enters their name and the code, then uses **Add to Home Screen** so it opens like an app.
+- Charlie joins with the **admin code**. Admins can make others admin from **Menu → Crew**.
+- To change a code later, run this in the Supabase SQL Editor:
+  `update app_secrets set value = 'new-code' where key = 'crew_code';`
+
+### 4. Bringing in the existing data
+- **Areas from Avenza**: in Avenza, export the map's features as **KML** (or KMZ/GPX), get the file onto the phone or laptop, then **Menu → Import areas from Avenza**. Placemark names become area names. Then set each area's colour (status) from the area panel.
+- **Old records**: in Excel, save each tab (e.g. *mynydd ddu*) as **CSV**, switch the app to that site, then **Menu → Import old records from the spreadsheet**. It understands the current layout: month rows, day rows like "thursday 19th", then rows of name / area / hours / tool / comments. Duplicates are skipped. The sheet has no year, so the most recent past year is assumed.
+- Record areas are linked to map areas by name ("lee 3 + 4" → *lee 3* and *lee 4*), so name the areas the same way the sheet does.
+
+## Customising
+`config.js` sets the status names and colours (change them to whatever Charlie's colours actually mean), the tool suggestions, default hours and the starting map position.
+
+## Limits worth knowing
+- Phones stop GPS when the screen locks. The Track button keeps the screen awake where the phone allows it, but for long tracks a dedicated GPS app recording a GPX, uploaded afterwards, is more reliable.
+- Satellite imagery is Esri World Imagery (free, attribution shown). Ordnance Survey maps would need an OS Data Hub key.
+- Supabase's free tier pauses a project after a week with no use at all. If that happens, open the dashboard and press Restore. Daily use keeps it awake.
+
+## Files
+| File | What it is |
+|---|---|
+| `index.html`, `styles.css`, `app.js` | the app |
+| `store.js` | data layer: Supabase (live, with offline queue) or demo (browser only) |
+| `config.js` | settings and database keys |
+| `sw.js`, `manifest.webmanifest`, `icon.svg` | offline support and home-screen app |
+| `supabase/schema.sql` | database tables, permissions and join codes |
+| `samples/mynydd-ddu-sheet.csv` | the Nov–Dec sheet typed out, used by demo mode and as an import example |
