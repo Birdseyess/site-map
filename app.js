@@ -729,6 +729,17 @@ async function signOut() {
   if (!await ask(store.demo ? 'Clear all demo data and start again?' : 'Sign out on this phone? You will need the crew code to get back in.', store.demo ? 'Reset' : 'Sign out')) return;
   await store.signOut(); localStorage.removeItem('cm-demo-seeded'); location.reload();
 }
+// Avenza names like "Nigel 2  complete (0.01 area at top still left" -> name, status, note
+function areaRows(polys, siteId) {
+  const n0 = S.areas.filter(a => a.site_id === siteId).length;
+  return polys.map((p, i) => {
+    let name = p.name || `area ${n0 + i + 1}`, notes = '', status = 'todo';
+    const paren = name.match(/\s*\((.*?)\)?\s*$/);
+    if (paren) { notes = paren[1].trim(); name = name.slice(0, paren.index); }
+    if (/\bcomplete[d]?\b/i.test(name)) { status = 'done'; name = name.replace(/\s*\bcomplete[d]?\b\s*/i, ' '); }
+    return { id: uuid(), site_id: siteId, name: name.replace(/\s+/g, ' ').trim(), status, color: p.color || null, notes, geom: p.geom, updated_by: S.me.name, updated_at: new Date().toISOString() };
+  });
+}
 async function importAreas(file) {
   const f = file || await pickFile('.kml,.kmz,.gpx,.geojson,.json');
   if (!f) return;
@@ -739,14 +750,7 @@ async function importAreas(file) {
     const fresh = g.polygons.filter(p => !p.name || !existing.has(norm(p.name)));
     const ok = await ask(`Found <b>${g.polygons.length}</b> area${g.polygons.length === 1 ? '' : 's'}${g.polygons.length - fresh.length ? ` (${g.polygons.length - fresh.length} already on the map, skipped)` : ''} and <b>${g.lines.length}</b> line${g.lines.length === 1 ? '' : 's'}/track${g.lines.length === 1 ? '' : 's'} in ${esc(f.name)}. Add them to <b>${esc(site().name)}</b>?${g.points.length ? `<br><small>${g.points.length} pin${g.points.length === 1 ? '' : 's'} will be left out: pins aren't supported yet.</small>` : ''}`, 'Import');
     if (!ok) return;
-    const rows = fresh.map((p, i) => {
-      // Avenza names like "Nigel 2  complete (0.01 area at top still left" -> name, status, note
-      let name = p.name || `area ${of('areas').length + i + 1}`, notes = '', status = 'todo';
-      const paren = name.match(/\s*\((.*?)\)?\s*$/);
-      if (paren) { notes = paren[1].trim(); name = name.slice(0, paren.index); }
-      if (/\bcomplete[d]?\b/i.test(name)) { status = 'done'; name = name.replace(/\s*\bcomplete[d]?\b\s*/i, ' '); }
-      return { id: uuid(), site_id: S.siteId, name: name.replace(/\s+/g, ' ').trim(), status, color: p.color || null, notes, geom: p.geom, updated_by: S.me.name, updated_at: new Date().toISOString() };
-    });
+    const rows = areaRows(fresh, S.siteId);
     if (rows.length) { rows.forEach(r => upsertLocal('areas', r)); renderAll(); await run(store.insert('areas', rows)); }
     if (g.lines.length) await importTracks(f);
     fitSite();
@@ -902,6 +906,23 @@ async function boot() {
   if (store.demo && !lsGet('cm-demo-seeded') && S.siteId) {
     lsSet('cm-demo-seeded', true);
     try { const txt = await (await fetch('samples/mynydd-ddu-sheet.csv')).text(); await bulkRecords(sheetToRecords(txt, S.siteId)); } catch { /* no sample */ }
+  }
+  // Demo: Charlie's real Dalarwen map from his Avenza export (also for people who opened the earlier demo).
+  const dal = S.sites.find(s => norm(s.name) === 'dalarwen');
+  if (store.demo && !lsGet('cm-demo-kml') && dal) {
+    lsSet('cm-demo-kml', true);
+    try {
+      const g = parseGeo(await (await fetch('samples/dalarwen.kml')).text());
+      if (!S.areas.some(a => a.site_id === dal.id)) {
+        const areas = areaRows(g.polygons, dal.id);
+        const tracks = g.lines.map(l => ({ id: uuid(), site_id: dal.id, name: l.name || 'Track', person: '', track_date: l.date || null, geom: l.geom, created_by: S.me.id }));
+        areas.forEach(r => upsertLocal('areas', r)); tracks.forEach(r => upsertLocal('tracks', r));
+        await store.insert('areas', areas); await store.insert('tracks', tracks);
+        // Hide the Avenza tracks at first so the areas are easy to read; tick them on in the Tracks tab.
+        lsSet('cm-hidden-tracks', [...(lsGet('cm-hidden-tracks') || []), ...tracks.map(t => t.id)]);
+      }
+      S.siteId = dal.id; lsSet('cm-site', dal.id); renderAll();
+    } catch { /* sample missing */ }
   }
   fitSite();
   const saved = lsGet('cm-rec');
