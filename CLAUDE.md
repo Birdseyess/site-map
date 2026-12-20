@@ -2,7 +2,7 @@
 
 A phone-first web app for Charlie's tree-felling crew in Wales. It combines the work-area map (previously drawn in Avenza) with the daily record sheet (previously an Excel file) and shares both live with the crew. Crew tap an area to log work and suggest map changes; Charlie (admin) approves changes and edits the map directly.
 
-- **Live site:** https://katfish61.github.io/site-map/ (GitHub Pages, `main` branch, root folder)
+- **Live site:** https://birdseyess.github.io/site-map/ (repo: github.com/Birdseyess/site-map, owned by Charlie) (GitHub Pages, `main` branch, root folder)
 - **Crew guide:** `help.html`. Keep it in step with the app when behaviour changes.
 - **Setup and deployment:** `README.md`
 
