@@ -47,7 +47,7 @@ main { position: relative; flex: 1; }
 .leaflet-bar a { width: 40px !important; height: 40px !important; line-height: 40px !important; }
 
 /* floating buttons */
-#fabs { position: absolute; z-index: 500; right: 10px; top: 150px; display: flex; flex-direction: column; gap: 10px; }
+#fabs { position: absolute; z-index: 500; right: 10px; top: 150px; max-height: calc(100% - 160px); overflow-y: auto; padding: 2px; display: flex; flex-direction: column; gap: 10px; }
 #fabs button {
   min-width: 52px; min-height: 52px; border-radius: 26px; border: 0; padding: 0 12px;
   background: #fff; color: var(--forest); box-shadow: 0 2px 8px #0005;
@@ -203,5 +203,17 @@ legend { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
 #joinErr { color: #ffb4a8 !important; min-height: 1.4em; }
 #loading { position: fixed; inset: 0; z-index: 2400; display: grid; place-items: center; background: var(--forest); color: #fff; font-size: 18px; padding: 20px; text-align: center; }
 #loading[hidden], [hidden] { display: none !important; }
+
+/* layers panel */
+.layers { list-style: none; padding: 0; margin: 0 0 6px; }
+.layers li { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
+.layers label { flex: 1; display: grid !important; grid-template-columns: auto auto 1fr; align-items: center; gap: 0 10px; margin: 0 !important; min-height: 52px; }
+.layers input { width: 24px; height: 24px; accent-color: var(--vis); }
+.layers i { width: 20px; height: 20px; border-radius: 5px; border: 2px solid var(--vis); }
+.layers span { grid-column: 3; color: var(--mut); font-size: 14px; font-weight: 400; }
+.layers b { grid-column: 3; grid-row: 1; }
+.btnlink { display: flex; align-items: center; text-decoration: none; color: inherit; margin-bottom: 6px; }
+.joinhelp { margin-top: 16px !important; text-align: center; }
+.joinhelp a { color: #fff; }
 
 @media (prefers-reduced-motion: reduce) { #sheet { transition: none; } }

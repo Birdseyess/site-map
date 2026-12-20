@@ -230,10 +230,20 @@ function styleFor(a) {
   const none = a.color === 'none';
   return { color: sel ? '#ffffff' : '#ff7a1a', weight: sel ? 5 : 3, fillColor: fillOf(a), fillOpacity: none ? 0 : sel ? 0.6 : a.status === 'done' && a.color ? 0.3 : 0.45, dashArray: none ? '8 6' : null };
 }
+// Layers: areas grouped by the name before the number ("Nigel 2" -> Nigel), like Avenza's per-person colours.
+// What's hidden is kept per phone, per site.
+const groupOf = a => (a.name.replace(/\s*\d+.*$/, '').trim() || 'Other').toLowerCase();
+const hiddenKey = () => 'cm-hidden-layers-' + S.siteId;
+const hiddenLayers = () => new Set(lsGet(hiddenKey()) || []);
+function areaShown(a, h = hiddenLayers()) {
+  return a.id === S.sel || !(h.has('g:' + groupOf(a)) || (a.status === 'done' && h.has('done')));
+}
 function renderAreas() {
   if (editing || drawing) { areasDirty = true; return; }
   areaGroup.clearLayers(); areaLayers.clear();
+  const h = hiddenLayers();
   for (const a of of('areas')) {
+    if (!areaShown(a, h)) continue;
     L.geoJSON(a.geom, { style: () => styleFor(a) }).eachLayer(l => {
       l.bindTooltip(esc(a.name) + (a.status === 'done' ? ' ✓' : ''), { permanent: true, direction: 'center', className: 'area-label' });
       l.on('click', e => { L.DomEvent.stopPropagation(e); select(a.id); });
@@ -245,6 +255,7 @@ function renderAreas() {
 const TRACK_COLORS = ['#00e5ff', '#ffe600', '#ff4fd8', '#7cff4f', '#ffffff'];
 function renderTracks() {
   trackGroup.clearLayers();
+  if (hiddenLayers().has('tracks')) return;
   const hidden = new Set(lsGet('cm-hidden-tracks') || []);
   of('tracks').forEach((t, i) => {
     if (hidden.has(t.id)) return;
@@ -581,12 +592,17 @@ async function decide(r, ok) {
 async function importTracks(file, extra = {}) {
   const g = await readGeoFile(file);
   if (!g.lines.length) { toast('No tracks found in that file'); return; }
-  const rows = g.lines.map((l, i) => ({
+  let rows = g.lines.map((l, i) => ({
     id: uuid(), site_id: S.siteId, name: l.name || file.name.replace(/\.\w+$/, '') + (g.lines.length > 1 ? ' ' + (i + 1) : ''),
     person: S.me.name, track_date: l.date || today(), geom: l.geom, created_by: S.me.id, ...extra
   }));
+  const have = new Set(of('tracks').map(t => norm(t.name) + '|' + t.track_date));
+  const dupes = rows.filter(r => have.has(norm(r.name) + '|' + r.track_date)).length;
+  rows = rows.filter(r => !have.has(norm(r.name) + '|' + r.track_date));
+  if (!rows.length) { toast('Those tracks are already on the map'); return; }
   rows.forEach(r => upsertLocal('tracks', r)); renderAll();
   await run(store.insert('tracks', rows));
+  if (dupes) toast(`${dupes} track${dupes === 1 ? ' was' : 's were'} already on the map`);
   fitB(L.geoJSON(rows.map(r => r.geom)).getBounds());
   toast(`Added ${rows.length} track${rows.length > 1 ? 's' : ''}`);
 }
@@ -677,6 +693,47 @@ async function cacheView() {
   toast(fail ? `Saved, but ${fail} tiles failed` : 'Map saved for offline use');
 }
 
+/* ---------- layers panel ---------- */
+const cap = s => s.replace(/\b\w/g, c => c.toUpperCase());
+function layersHTML() {
+  const h = hiddenLayers(), admin = isAdmin();
+  const groups = new Map();
+  of('areas').forEach(a => { const g = groupOf(a); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(a); });
+  const sorted = [...groups].sort((a, b) => a[0].localeCompare(b[0]));
+  const done = of('areas').filter(a => a.status === 'done').length, tr = of('tracks').length;
+  const row = (key, label, sw, info, del) => `<li><label><input type="checkbox" data-layer="${esc(key)}" ${h.has(key) ? '' : 'checked'}><i style="background:${sw}"></i><b>${esc(label)}</b><span>${info}</span></label>${del && admin ? `<button type="button" class="mini" data-del-layer="${esc(key)}">Delete</button>` : ''}</li>`;
+  return `<h2>Layers</h2><p class="meta">Untick to hide on this phone. Hiding doesn't change anything for anyone else.</p>
+    <h3>Areas by person</h3><ul class="layers">${sorted.map(([g, as]) => row('g:' + g, cap(g), swatch(as[0]), `${as.length} area${as.length === 1 ? '' : 's'} · ${num(as.reduce((s, a) => s + hectares(a.geom), 0))} ha`, true)).join('') || '<li class="empty">No areas yet.</li>'}</ul>
+    <h3>Other</h3><ul class="layers">
+      ${row('done', 'Completed areas ✓', 'repeating-linear-gradient(45deg,#888 0 3px,transparent 3px 6px)', `${done}`, false)}
+      ${row('tracks', 'Tracks and rides', '#00e5ff', `${tr}`, true)}
+    </ul>
+    <div class="actions"><button type="button" class="ghost" data-layers-all>Show all</button><button type="button" class="primary" data-close>Done</button></div>`;
+}
+function openLayers() {
+  modal(`<div class="layerspanel">${layersHTML()}</div>`);
+  const card = $('#modalCard .layerspanel');  // fresh element each time, so listeners never pile up
+  const redraw = () => { card.innerHTML = layersHTML(); card.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => { $('#modal').hidden = true; })); };
+  card.addEventListener('change', e => {
+    const k = e.target.dataset.layer; if (!k) return;
+    const h = hiddenLayers();
+    e.target.checked ? h.delete(k) : h.add(k);
+    lsSet(hiddenKey(), [...h]);
+    renderAreas(); renderTracks();
+  });
+  card.addEventListener('click', async e => {
+    if (e.target.closest('[data-layers-all]')) { lsSet(hiddenKey(), []); lsSet('cm-hidden-tracks', []); renderAll(); redraw(); return; }
+    const k = e.target.closest('[data-del-layer]')?.dataset.delLayer; if (!k) return;
+    const items = k === 'tracks' ? of('tracks') : of('areas').filter(a => 'g:' + groupOf(a) === k);
+    const what = k === 'tracks' ? `all <b>${items.length}</b> tracks and rides` : `<b>${cap(k.slice(2))}</b>: ${items.length} area${items.length === 1 ? '' : 's'} (${items.map(a => esc(a.name)).join(', ')})`;
+    $('#modal').hidden = true;
+    if (!await ask(`Delete ${what} for everyone? Work records are kept, but the shapes can't be brought back except by importing them again.`, 'Delete')) return openLayers();
+    for (const it of items) await removeRow(k === 'tracks' ? 'tracks' : 'areas', it.id);
+    toast(`Deleted ${items.length}`);
+    openLayers();
+  });
+}
+
 /* ---------- menu ---------- */
 async function openMenu() {
   const sites = S.sites.slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -685,6 +742,7 @@ async function openMenu() {
     <h3>Site</h3><div class="chips">${sites.map(s => `<button type="button" class="chipbtn ${s.id === S.siteId ? 'on' : ''}" data-site="${esc(s.id)}">${esc(s.name)}</button>`).join('')}</div>
     ${admin ? '<button type="button" class="ghost" data-m="new-site">Add a site here</button>' : ''}
     <h3>Map</h3>
+    <button type="button" class="ghost" data-m="layers">Layers: show, hide or delete</button>
     <button type="button" class="ghost" data-m="offline">Save this view for offline</button>
     ${admin ? '<button type="button" class="ghost" data-m="import-areas">Import areas from Avenza (KML / KMZ / GPX)</button>' : ''}
     <h3>Records</h3>
@@ -693,10 +751,11 @@ async function openMenu() {
     <h3>Crew</h3>
     <ul class="crew">${S.members.slice().sort((a, b) => a.name.localeCompare(b.name)).map(m => `<li>${esc(m.name)} <span>${m.role}</span>${admin && m.user_id !== S.me.id ? `<button type="button" class="mini" data-role="${esc(m.user_id)}">${m.role === 'admin' ? 'Make crew' : 'Make admin'}</button>` : ''}</li>`).join('')}</ul>
     <button type="button" class="ghost" data-m="rename">Change my name (${esc(S.me.name)})</button>
+    <a class="ghost btnlink" href="help.html" target="_blank" rel="noopener">Quick start guide</a>
     <button type="button" class="ghost" data-m="signout">${store.demo ? 'Reset demo' : 'Sign out on this phone'}</button>
     <div class="actions"><button type="button" data-close>Close</button></div></form>`;
   const p = modal(html);
-  const card = $('#modalCard');
+  const card = $('#modalCard form');  // fresh element each time, so listeners never pile up
   card.addEventListener('click', async e => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.site) { $('#modal').hidden = true; setSite(t.dataset.site, true); }
@@ -705,7 +764,7 @@ async function openMenu() {
     $('#modal').hidden = true;
     ({
       'new-site': newSite, offline: cacheView, 'import-areas': () => importAreas(null), 'import-sheet': importSheet, export: exportCSV,
-      rename: renameMe, signout: signOut
+      rename: renameMe, signout: signOut, layers: openLayers
     })[act]?.();
   });
   return p;
@@ -747,10 +806,12 @@ async function importAreas(file) {
     const g = await readGeoFile(f);
     if (!g.polygons.length && !g.lines.length) return toast('No shapes found in that file');
     const existing = new Set(of('areas').map(a => norm(a.name)));
-    const fresh = g.polygons.filter(p => !p.name || !existing.has(norm(p.name)));
+    const cleaned = areaRows(g.polygons, S.siteId);  // "Jac 1 complete" -> "Jac 1", so re-imports match
+    const freshRows = cleaned.filter((r, i) => !g.polygons[i].name || !existing.has(norm(r.name)));
+    const fresh = freshRows;
     const ok = await ask(`Found <b>${g.polygons.length}</b> area${g.polygons.length === 1 ? '' : 's'}${g.polygons.length - fresh.length ? ` (${g.polygons.length - fresh.length} already on the map, skipped)` : ''} and <b>${g.lines.length}</b> line${g.lines.length === 1 ? '' : 's'}/track${g.lines.length === 1 ? '' : 's'} in ${esc(f.name)}. Add them to <b>${esc(site().name)}</b>?${g.points.length ? `<br><small>${g.points.length} pin${g.points.length === 1 ? '' : 's'} will be left out: pins aren't supported yet.</small>` : ''}`, 'Import');
     if (!ok) return;
-    const rows = areaRows(fresh, S.siteId);
+    const rows = freshRows;
     if (rows.length) { rows.forEach(r => upsertLocal('areas', r)); renderAll(); await run(store.insert('areas', rows)); }
     if (g.lines.length) await importTracks(f);
     fitSite();
@@ -834,6 +895,7 @@ $('#addRec').addEventListener('click', () => openRecordForm({ area_ids: S.sel ? 
 $('#locBtn').addEventListener('click', toggleLocate);
 $('#trkBtn').addEventListener('click', toggleRecord);
 $('#drawBtn').addEventListener('click', startDraw);
+$('#layersBtn').addEventListener('click', openLayers);
 // Drop a KML / KMZ / GPX / GeoJSON file onto the map to import it.
 map.getContainer().addEventListener('dragover', e => e.preventDefault());
 map.getContainer().addEventListener('drop', e => {

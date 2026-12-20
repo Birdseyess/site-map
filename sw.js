@@ -1,6 +1,6 @@
 // Offline support: app files, libraries and map tiles you've viewed (or saved) work without signal.
-const SHELL = 'cm-shell-v1', LIBS = 'cm-libs-v1', TILES = 'cm-tiles-v1';
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'store.js', 'config.js', 'manifest.webmanifest', 'icon.svg'];
+const SHELL = 'cm-shell-v2', LIBS = 'cm-libs-v1', TILES = 'cm-tiles-v1';
+const FILES = ['./', 'index.html', 'help.html', 'styles.css', 'app.js', 'store.js', 'config.js', 'manifest.webmanifest', 'icon.svg'];
 const TILE_HOSTS = ['server.arcgisonline.com', 'tile.openstreetmap.org'];
 const LIB_HOSTS = ['cdnjs.cloudflare.com', 'unpkg.com', 'cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 

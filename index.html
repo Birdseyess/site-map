@@ -29,6 +29,7 @@
 <main>
   <div id="map"></div>
   <div id="fabs">
+    <button id="layersBtn" aria-label="Layers"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3l9 5-9 5-9-5z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M3 13l9 5 9-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg><span>Layers</span></button>
     <button id="locBtn" aria-label="Show my location"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3" stroke="currentColor" stroke-width="2"/></svg></button>
     <button id="trkBtn" aria-label="Record GPS track"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 19c3-1 3-6 6-7s5 3 8-1" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="4" cy="19" r="2" fill="currentColor"/><circle cx="18" cy="11" r="2" fill="currentColor"/></svg><span>Track</span></button>
     <button id="drawBtn" aria-label="Draw area"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 18l3-12 10 3-4 9z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/></svg><span>Draw</span></button>
@@ -55,6 +56,7 @@
     <label>Crew code <input id="joinCode" required autocomplete="off" placeholder="Ask Charlie"></label>
     <p id="joinErr" role="alert"></p>
     <button class="primary">Join</button>
+    <p class="joinhelp"><a href="help.html" target="_blank" rel="noopener">How to use it: quick start guide</a></p>
   </form>
 </div>
 <div id="loading">Loading map…</div>
