@@ -68,7 +68,7 @@ async function readGeoFile(file) {
   return parseGeo(text);
 }
 function parseGeo(text) {
-  const out = { polygons: [], lines: [] };
+  const out = { polygons: [], lines: [], points: [] };
   const t = text.trim();
   if (t.startsWith('{')) {
     const gj = JSON.parse(t);
@@ -86,16 +86,35 @@ function parseGeo(text) {
   if (xml.querySelector('parsererror')) throw new Error('Could not read that file');
   const coords = s => s.trim().split(/\s+/).map(p => p.split(',').map(Number)).filter(c => c.length >= 2 && !isNaN(c[0]) && !isNaN(c[1])).map(c => [c[0], c[1]]);
   const close = r => (r.length && (r[0][0] !== r.at(-1)[0] || r[0][1] !== r.at(-1)[1]) ? [...r, r[0]] : r);
+  // KML colours are aabbggrr. Resolve each style id (and StyleMap "normal") to a fill colour.
+  const styles = {};
+  xml.querySelectorAll('Style[id]').forEach(st => {
+    const c = st.querySelector('PolyStyle color')?.textContent.trim();
+    if (c && /^[0-9a-f]{8}$/i.test(c)) styles['#' + st.id] = parseInt(c.slice(0, 2), 16) < 0x30 ? 'none' : '#' + c.slice(6, 8) + c.slice(4, 6) + c.slice(2, 4);
+  });
+  xml.querySelectorAll('StyleMap[id]').forEach(sm => {
+    const n = [...sm.querySelectorAll('Pair')].find(p => p.querySelector('key')?.textContent.trim() === 'normal');
+    const u = n?.querySelector('styleUrl')?.textContent.trim();
+    if (u && styles[u]) styles['#' + sm.id] = styles[u];
+  });
+  const child = (el, n) => [...el.children].find(c => c.localName === n);
   xml.querySelectorAll('Placemark').forEach(pm => {
-    const name = [...pm.children].find(c => c.localName === 'name')?.textContent.trim() || '';
+    const name = child(pm, 'name')?.textContent.trim() || '';
+    const color = styles[child(pm, 'styleUrl')?.textContent.trim()] || null;
+    const when = pm.querySelector('when')?.textContent.trim();
+    const date = when ? ymd(new Date(when)) : null;
+    const track = [...pm.getElementsByTagNameNS('*', 'coord')].map(c => c.textContent.trim().split(/\s+/).map(Number)).filter(c => c.length >= 2 && !isNaN(c[0])).map(c => [c[0], c[1]]);
+    if (track.length > 1) out.lines.push({ name, date, geom: { type: 'LineString', coordinates: track } });
+    const pt = pm.querySelector('Point coordinates');
+    if (pt) out.points.push({ name });
     const polys = [...pm.querySelectorAll('Polygon')].map(pg => {
       const outer = pg.querySelector('outerBoundaryIs coordinates');
       if (!outer) return null;
       return [close(coords(outer.textContent)), ...[...pg.querySelectorAll('innerBoundaryIs coordinates')].map(c => close(coords(c.textContent)))];
     }).filter(Boolean);
-    if (polys.length) out.polygons.push({ name, geom: polys.length === 1 ? { type: 'Polygon', coordinates: polys[0] } : { type: 'MultiPolygon', coordinates: polys } });
+    if (polys.length) out.polygons.push({ name, color, date, geom: polys.length === 1 ? { type: 'Polygon', coordinates: polys[0] } : { type: 'MultiPolygon', coordinates: polys } });
     const lines = [...pm.querySelectorAll('LineString coordinates')].map(c => coords(c.textContent)).filter(l => l.length > 1);
-    if (lines.length) out.lines.push({ name, geom: lines.length === 1 ? { type: 'LineString', coordinates: lines[0] } : { type: 'MultiLineString', coordinates: lines } });
+    if (lines.length) out.lines.push({ name, date, geom: lines.length === 1 ? { type: 'LineString', coordinates: lines[0] } : { type: 'MultiLineString', coordinates: lines } });
   });
   const pts = el => [...el].map(p => [+p.getAttribute('lon'), +p.getAttribute('lat')]).filter(c => !isNaN(c[0]));
   xml.querySelectorAll('trk').forEach(trk => {
@@ -203,17 +222,20 @@ const previewGroup = L.featureGroup().addTo(map);
 const areaLayers = new Map();
 let editing = null, drawing = false, areasDirty = false;
 
+// An area's own colour (e.g. one per person, as in Avenza) wins over its status colour.
+const fillOf = a => (a.color && a.color !== 'none' ? a.color : ST[a.status]?.color || '#888');
+const swatch = a => (a.color === 'none' ? 'transparent' : fillOf(a));
 function styleFor(a) {
-  const st = ST[a.status] || { color: '#888' };
   const sel = a.id === S.sel;
-  return { color: sel ? '#ffffff' : '#ff7a1a', weight: sel ? 5 : 3, fillColor: st.color, fillOpacity: sel ? 0.6 : 0.45 };
+  const none = a.color === 'none';
+  return { color: sel ? '#ffffff' : '#ff7a1a', weight: sel ? 5 : 3, fillColor: fillOf(a), fillOpacity: none ? 0 : sel ? 0.6 : a.status === 'done' && a.color ? 0.3 : 0.45, dashArray: none ? '8 6' : null };
 }
 function renderAreas() {
   if (editing || drawing) { areasDirty = true; return; }
   areaGroup.clearLayers(); areaLayers.clear();
   for (const a of of('areas')) {
     L.geoJSON(a.geom, { style: () => styleFor(a) }).eachLayer(l => {
-      l.bindTooltip(esc(a.name), { permanent: true, direction: 'center', className: 'area-label' });
+      l.bindTooltip(esc(a.name) + (a.status === 'done' ? ' ✓' : ''), { permanent: true, direction: 'center', className: 'area-label' });
       l.on('click', e => { L.DomEvent.stopPropagation(e); select(a.id); });
       areaGroup.addLayer(l);
       areaLayers.set(a.id, l);
@@ -313,7 +335,7 @@ function areasView() {
     ${total ? `<div class="bar" role="img" aria-label="Area by status">${byStatus.map(s => `<span style="width:${(s.ha / total) * 100}%;background:${s.color}" title="${esc(s.label)}"></span>`).join('')}</div>
     <ul class="legend">${byStatus.map(s => `<li><i style="background:${s.color}"></i>${esc(s.label)} <b>${num(s.ha)} ha</b></li>`).join('')}<li class="tot">Total <b>${num(total)} ha</b></li></ul>` : ''}
     <div class="filters"><button data-act="draw" class="ghost">${isAdmin() ? 'Draw new area' : 'Suggest new area'}</button>${isAdmin() ? '<button data-act="import-areas" class="ghost">Import KML / GPX</button>' : ''}</div>
-    ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${ST[a.status]?.color || '#888'}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha</span><small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small></button></li>`; }).join('')}</ul>`
+    ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha</span><small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small></button></li>`; }).join('')}</ul>`
       : `<p class="empty">No areas drawn for this site yet.${isAdmin() ? ' Draw them, or import the KML that Avenza exports (Map > Export features).' : ''}</p>`}`;
 }
 
@@ -344,7 +366,7 @@ function areaView(a) {
   const recs = of('records').filter(r => r.area_ids?.includes(a.id)).sort((x, y) => y.work_date.localeCompare(x.work_date));
   const hrs = recs.reduce((s, r) => s + (+r.hours || 0), 0);
   const st = ST[a.status];
-  return `<div class="areahead"><i style="background:${st?.color || '#888'}"></i><h2>${esc(a.name)}</h2><button class="x" data-act="close-area" aria-label="Close">×</button></div>
+  return `<div class="areahead"><i style="background:${swatch(a)}"></i><h2>${esc(a.name)}</h2><button class="x" data-act="close-area" aria-label="Close">×</button></div>
     <p class="meta">${esc(st?.label || 'No status')} · ${num(hectares(a.geom))} ha · ${recs.length} record${recs.length === 1 ? '' : 's'}, ${num(hrs)} h${recs[0] ? ` · last worked ${fmtShort(recs[0].work_date)}` : ''}</p>
     ${isAdmin() ? `<label class="inline">Status <select data-act="set-status" data-id="${esc(a.id)}">${C.statuses.map(s => `<option value="${s.key}" ${s.key === a.status ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>` : ''}
     ${a.notes ? `<p class="rec-note">${esc(a.notes)}</p>` : ''}
@@ -392,7 +414,7 @@ async function openRecordForm(r = {}) {
   const html = `<form><h2>${isNew ? 'Log work' : 'Edit record'}</h2>
     <div class="row"><label>Date <input type="date" name="work_date" required value="${esc(r.work_date || today())}"></label>
     <label>Who <input name="person" list="dlPeople" required autocomplete="off" value="${esc(r.person ?? S.me.name)}"></label></div>
-    <fieldset><legend>Areas worked</legend><div class="chips">${areas.map(a => `<label class="chip"><input type="checkbox" name="area" value="${esc(a.id)}" ${selIds.has(a.id) ? 'checked' : ''}><span><i style="background:${ST[a.status]?.color || '#888'}"></i>${esc(a.name)}</span></label>`).join('') || '<small>No areas on the map yet.</small>'}</div></fieldset>
+    <fieldset><legend>Areas worked</legend><div class="chips">${areas.map(a => `<label class="chip"><input type="checkbox" name="area" value="${esc(a.id)}" ${selIds.has(a.id) ? 'checked' : ''}><span><i style="background:${swatch(a)}"></i>${esc(a.name)}</span></label>`).join('') || '<small>No areas on the map yet.</small>'}</div></fieldset>
     <label>Other area or job <input name="extra" placeholder="e.g. survey, extraction rack" value="${esc(extra)}"></label>
     <div class="row"><label>Hours <input type="number" name="hours" step="0.25" min="0" max="24" inputmode="decimal" value="${esc(r.hours ?? C.defaultHours)}"></label>
     <label>Tools <input name="tools" list="dlTools" autocomplete="off" value="${esc(r.tools || '')}"></label></div>
@@ -420,17 +442,26 @@ async function openRecordForm(r = {}) {
   return p;
 }
 
+// Colours already used on this site (with who they seem to belong to), plus "use status colour".
+function colourChoices(a) {
+  const used = new Map();
+  of('areas').forEach(x => { if (x.color && x.color !== 'none' && !used.has(x.color)) used.set(x.color, x.name.replace(/\s*\d+.*$/, '')); });
+  const cur = a.color || '';
+  const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg}"></i>${esc(label)}</span></label>`;
+  return opt('', 'Status colour', ST[a.status]?.color || '#888') + [...used].map(([c, who]) => opt(c, who, c)).join('') + opt('none', 'Outline only', 'transparent');
+}
 async function openAreaForm(a = {}, geom = null) {
   const isNew = !a.id;
   const admin = isAdmin();
   return modal(`<form><h2>${isNew ? 'New area' : esc(a.name)}</h2>
     <label>Name <input name="name" required value="${esc(a.name || '')}" placeholder="e.g. pablo 4"></label>
     <label>Status <select name="status">${C.statuses.map(s => `<option value="${s.key}" ${s.key === (a.status || 'todo') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
+    <fieldset><legend>Colour</legend><div class="chips">${colourChoices(a)}</div></fieldset>
     <label>Notes <textarea name="notes" rows="2">${esc(a.notes || '')}</textarea></label>
     ${admin ? '' : '<label>Why the change? <input name="note" placeholder="Message for Charlie"></label>'}
     <div class="actions">${!isNew && admin ? '<button type="button" class="danger" id="delArea">Delete area</button>' : ''}<button type="button" data-close>Cancel</button><button class="primary">${admin ? 'Save' : 'Send request'}</button></div></form>`,
   async fd => {
-    const proposed = { name: String(fd.get('name')).trim(), status: fd.get('status'), notes: String(fd.get('notes') || '').trim() };
+    const proposed = { name: String(fd.get('name')).trim(), status: fd.get('status'), color: fd.get('color') || null, notes: String(fd.get('notes') || '').trim() };
     if (geom) proposed.geom = geom;
     if (admin) {
       const row = { ...(isNew ? { id: uuid(), site_id: S.siteId, created_at: new Date().toISOString() } : {}), ...proposed, updated_by: S.me.name, updated_at: new Date().toISOString() };
@@ -552,7 +583,7 @@ async function importTracks(file, extra = {}) {
   if (!g.lines.length) { toast('No tracks found in that file'); return; }
   const rows = g.lines.map((l, i) => ({
     id: uuid(), site_id: S.siteId, name: l.name || file.name.replace(/\.\w+$/, '') + (g.lines.length > 1 ? ' ' + (i + 1) : ''),
-    person: S.me.name, track_date: today(), geom: l.geom, created_by: S.me.id, ...extra
+    person: S.me.name, track_date: l.date || today(), geom: l.geom, created_by: S.me.id, ...extra
   }));
   rows.forEach(r => upsertLocal('tracks', r)); renderAll();
   await run(store.insert('tracks', rows));
@@ -673,7 +704,7 @@ async function openMenu() {
     const act = t.dataset.m; if (!act) return;
     $('#modal').hidden = true;
     ({
-      'new-site': newSite, offline: cacheView, 'import-areas': importAreas, 'import-sheet': importSheet, export: exportCSV,
+      'new-site': newSite, offline: cacheView, 'import-areas': () => importAreas(null), 'import-sheet': importSheet, export: exportCSV,
       rename: renameMe, signout: signOut
     })[act]?.();
   });
@@ -698,21 +729,28 @@ async function signOut() {
   if (!await ask(store.demo ? 'Clear all demo data and start again?' : 'Sign out on this phone? You will need the crew code to get back in.', store.demo ? 'Reset' : 'Sign out')) return;
   await store.signOut(); localStorage.removeItem('cm-demo-seeded'); location.reload();
 }
-async function importAreas() {
-  const f = await pickFile('.kml,.kmz,.gpx,.geojson,.json');
+async function importAreas(file) {
+  const f = file || await pickFile('.kml,.kmz,.gpx,.geojson,.json');
   if (!f) return;
   try {
     const g = await readGeoFile(f);
     if (!g.polygons.length && !g.lines.length) return toast('No shapes found in that file');
     const existing = new Set(of('areas').map(a => norm(a.name)));
     const fresh = g.polygons.filter(p => !p.name || !existing.has(norm(p.name)));
-    const ok = await ask(`Found <b>${g.polygons.length}</b> area${g.polygons.length === 1 ? '' : 's'}${g.polygons.length - fresh.length ? ` (${g.polygons.length - fresh.length} already on the map, skipped)` : ''} and <b>${g.lines.length}</b> line${g.lines.length === 1 ? '' : 's'}/track${g.lines.length === 1 ? '' : 's'} in ${esc(f.name)}. Add them to <b>${esc(site().name)}</b>?`, 'Import');
+    const ok = await ask(`Found <b>${g.polygons.length}</b> area${g.polygons.length === 1 ? '' : 's'}${g.polygons.length - fresh.length ? ` (${g.polygons.length - fresh.length} already on the map, skipped)` : ''} and <b>${g.lines.length}</b> line${g.lines.length === 1 ? '' : 's'}/track${g.lines.length === 1 ? '' : 's'} in ${esc(f.name)}. Add them to <b>${esc(site().name)}</b>?${g.points.length ? `<br><small>${g.points.length} pin${g.points.length === 1 ? '' : 's'} will be left out: pins aren't supported yet.</small>` : ''}`, 'Import');
     if (!ok) return;
-    const rows = fresh.map((p, i) => ({ id: uuid(), site_id: S.siteId, name: p.name || `area ${of('areas').length + i + 1}`, status: 'todo', notes: '', geom: p.geom, updated_by: S.me.name, updated_at: new Date().toISOString() }));
+    const rows = fresh.map((p, i) => {
+      // Avenza names like "Nigel 2  complete (0.01 area at top still left" -> name, status, note
+      let name = p.name || `area ${of('areas').length + i + 1}`, notes = '', status = 'todo';
+      const paren = name.match(/\s*\((.*?)\)?\s*$/);
+      if (paren) { notes = paren[1].trim(); name = name.slice(0, paren.index); }
+      if (/\bcomplete[d]?\b/i.test(name)) { status = 'done'; name = name.replace(/\s*\bcomplete[d]?\b\s*/i, ' '); }
+      return { id: uuid(), site_id: S.siteId, name: name.replace(/\s+/g, ' ').trim(), status, color: p.color || null, notes, geom: p.geom, updated_by: S.me.name, updated_at: new Date().toISOString() };
+    });
     if (rows.length) { rows.forEach(r => upsertLocal('areas', r)); renderAll(); await run(store.insert('areas', rows)); }
     if (g.lines.length) await importTracks(f);
     fitSite();
-    toast(`Imported ${rows.length} areas. Set their colours from the Areas tab.`);
+    toast(`Imported ${rows.length} areas${g.lines.length ? ` and ${g.lines.length} lines/tracks` : ''}`);
   } catch (e) { toast(e.message); }
 }
 async function importSheet() {
@@ -753,7 +791,7 @@ const ACTIONS = {
   'edit-area': id => openAreaForm(areaById(id)),
   'edit-shape': id => startShapeEdit(id),
   draw: () => startDraw(),
-  'import-areas': () => importAreas(),
+  'import-areas': () => importAreas(null),
   'export-csv': () => exportCSV(),
   'track-upload': async () => { const f = await pickFile('.gpx,.kml,.kmz,.geojson,.json'); if (f) importTracks(f).catch(e => toast(e.message)); },
   'rec-track': () => toggleRecord(),
@@ -792,6 +830,14 @@ $('#addRec').addEventListener('click', () => openRecordForm({ area_ids: S.sel ? 
 $('#locBtn').addEventListener('click', toggleLocate);
 $('#trkBtn').addEventListener('click', toggleRecord);
 $('#drawBtn').addEventListener('click', startDraw);
+// Drop a KML / KMZ / GPX / GeoJSON file onto the map to import it.
+map.getContainer().addEventListener('dragover', e => e.preventDefault());
+map.getContainer().addEventListener('drop', e => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files?.[0];
+  if (!f || !S.me) return;
+  if (isAdmin()) importAreas(f); else importTracks(f).catch(err => toast(err.message));
+});
 addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden) $('#modalCard [data-close]')?.click(); });
 
 /* ---------- live data ---------- */

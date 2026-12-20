@@ -24,6 +24,7 @@ create table public.areas (
   site_id uuid not null references public.sites on delete cascade,
   name text not null,
   status text,
+  color text,                        -- own fill colour, e.g. per person; null = use status colour; 'none' = outline only
   notes text,
   geom jsonb not null,               -- GeoJSON Polygon / MultiPolygon
   updated_by text,
