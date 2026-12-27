@@ -205,11 +205,11 @@ function sheetToRecords(text, siteId) {
 }
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: false, attributionControl: true });
+const map = L.map('map', { zoomControl: false, attributionControl: true, rotate: true, touchRotate: true, rotateControl: { closeOnZeroBearing: false }, bearing: 0 });
 const SAT = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const sat = L.tileLayer(SAT, { maxZoom: 21, maxNativeZoom: 19, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' }).addTo(map);
 const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 21, maxNativeZoom: 19, attribution: '© OpenStreetMap contributors' });
-L.control.layers({ Satellite: sat, 'Street map': osm }, null, { position: 'topright' }).addTo(map);
+L.control.layers({ Satellite: sat, 'Street map': osm, Blank: L.layerGroup() }, null, { position: 'topright' }).addTo(map);
 L.control.zoom({ position: 'topright' }).addTo(map);
 L.control.scale({ imperial: false, position: 'topleft' }).addTo(map);
 map.setView([C.defaultView.lat, C.defaultView.lng], C.defaultView.zoom);
@@ -236,7 +236,7 @@ const groupOf = a => (a.name.replace(/\s*\d+.*$/, '').trim() || 'Other').toLower
 const hiddenKey = () => 'cm-hidden-layers-' + S.siteId;
 const hiddenLayers = () => new Set(lsGet(hiddenKey()) || []);
 function areaShown(a, h = hiddenLayers()) {
-  return a.id === S.sel || !(h.has('g:' + groupOf(a)) || (a.status === 'done' && h.has('done')));
+  return a.id === S.sel || !(h.has('g:' + groupOf(a)) || h.has('a:' + a.id) || (a.status === 'done' && h.has('done')));
 }
 function renderAreas() {
   if (editing || drawing) { areasDirty = true; return; }
@@ -245,7 +245,7 @@ function renderAreas() {
   for (const a of of('areas')) {
     if (!areaShown(a, h)) continue;
     L.geoJSON(a.geom, { style: () => styleFor(a) }).eachLayer(l => {
-      l.bindTooltip(esc(a.name) + (a.status === 'done' ? ' ✓' : ''), { permanent: true, direction: 'center', className: 'area-label' });
+      if (!h.has('labels')) l.bindTooltip(esc(a.name) + (a.status === 'done' ? ' ✓' : ''), { permanent: true, direction: 'center', className: 'area-label' });
       l.on('click', e => { L.DomEvent.stopPropagation(e); select(a.id); });
       areaGroup.addLayer(l);
       areaLayers.set(a.id, l);
@@ -259,8 +259,8 @@ function renderTracks() {
   const hidden = new Set(lsGet('cm-hidden-tracks') || []);
   of('tracks').forEach((t, i) => {
     if (hidden.has(t.id)) return;
-    L.geoJSON(t.geom, { style: { color: TRACK_COLORS[i % TRACK_COLORS.length], weight: 3, dashArray: '6 5' } })
-      .bindTooltip(esc(`${t.name || 'Track'} · ${t.person || ''}`))
+    L.geoJSON(t.geom, { style: { color: TRACK_COLORS[i % TRACK_COLORS.length], weight: 5, dashArray: '6 5' } })
+      .bindPopup(`<b>${esc(t.name || 'Track')}</b><br>${esc(t.person || '')}${t.track_date ? ' · ' + fmtShort(t.track_date) : ''} · ${num(lineKm(t.geom))} km<br><button class="mini" data-act="track-hide" data-id="${esc(t.id)}">Hide</button>${canEdit(t) ? ` <button class="mini" data-act="track-del" data-id="${esc(t.id)}">Delete</button>` : ''}`)
       .addTo(trackGroup);
   });
 }
@@ -346,7 +346,7 @@ function areasView() {
     ${total ? `<div class="bar" role="img" aria-label="Area by status">${byStatus.map(s => `<span style="width:${(s.ha / total) * 100}%;background:${s.color}" title="${esc(s.label)}"></span>`).join('')}</div>
     <ul class="legend">${byStatus.map(s => `<li><i style="background:${s.color}"></i>${esc(s.label)} <b>${num(s.ha)} ha</b></li>`).join('')}<li class="tot">Total <b>${num(total)} ha</b></li></ul>` : ''}
     <div class="filters"><button data-act="draw" class="ghost">${isAdmin() ? 'Draw new area' : 'Suggest new area'}</button>${isAdmin() ? '<button data-act="import-areas" class="ghost">Import KML / GPX</button>' : ''}</div>
-    ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha</span><small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small></button></li>`; }).join('')}</ul>`
+    ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha${hiddenLayers().has('a:' + a.id) ? ' · hidden on your map' : ''}</span><small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small></button></li>`; }).join('')}</ul>`
       : `<p class="empty">No areas drawn for this site yet.${isAdmin() ? ' Draw them, or import the KML that Avenza exports (Map > Export features).' : ''}</p>`}`;
 }
 
@@ -385,6 +385,8 @@ function areaView(a) {
       <button class="primary" data-act="add-record">+ Record here</button>
       <button class="ghost" data-act="edit-area" data-id="${esc(a.id)}">${isAdmin() ? 'Edit details' : 'Suggest change'}</button>
       <button class="ghost" data-act="edit-shape" data-id="${esc(a.id)}">${isAdmin() ? 'Edit shape' : 'Suggest new shape'}</button>
+      <button class="ghost" data-act="hide-area" data-id="${esc(a.id)}">${hiddenLayers().has('a:' + a.id) ? 'Show on my map' : 'Hide on my map'}</button>
+      ${isAdmin() ? `<button class="ghost" data-act="del-area" data-id="${esc(a.id)}">Delete area</button>` : ''}
     </div>
     ${recs.length ? `<ul class="recs">${recs.map(r => `<li class="day-in">${fmtShort(r.work_date)}</li>` + recordRow(r, false)).join('')}</ul>` : '<p class="empty">Nothing logged here yet.</p>'}`;
 }
@@ -523,6 +525,7 @@ async function removeRow(t, id) {
 function flushAreas() { if (areasDirty) { areasDirty = false; } renderAreas(); }
 function startDraw() {
   if (!map.pm) return toast('Drawing tools did not load');
+  map.setBearing?.(0);  // draw with north up
   drawing = true;
   S.sheet = 'min'; renderTop();
   showBar('Tap the map to place corners. Tap the first point to finish.', [['Cancel', () => { map.pm.disableDraw(); drawing = false; hideBar(); flushAreas(); }]]);
@@ -537,6 +540,7 @@ map.on('pm:create', e => {
 function startShapeEdit(id) {
   const l = areaLayers.get(id);
   if (!l || !l.pm) return;
+  map.setBearing?.(0);  // edit with north up
   editing = { id, l };
   S.sheet = 'min'; renderTop();
   l.unbindTooltip();
@@ -697,16 +701,21 @@ async function cacheView() {
 const cap = s => s.replace(/\b\w/g, c => c.toUpperCase());
 function layersHTML() {
   const h = hiddenLayers(), admin = isAdmin();
+  const hiddenTr = new Set(lsGet('cm-hidden-tracks') || []);
   const groups = new Map();
   of('areas').forEach(a => { const g = groupOf(a); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(a); });
   const sorted = [...groups].sort((a, b) => a[0].localeCompare(b[0]));
-  const done = of('areas').filter(a => a.status === 'done').length, tr = of('tracks').length;
+  const done = of('areas').filter(a => a.status === 'done').length, tr = of('tracks');
   const row = (key, label, sw, info, del) => `<li><label><input type="checkbox" data-layer="${esc(key)}" ${h.has(key) ? '' : 'checked'}><i style="background:${sw}"></i><b>${esc(label)}</b><span>${info}</span></label>${del && admin ? `<button type="button" class="mini" data-del-layer="${esc(key)}">Delete</button>` : ''}</li>`;
+  const pickAreas = as => `<li class="sub"><details><summary>Pick individual areas</summary><ul class="layers">${as.slice().sort((x, y) => x.name.localeCompare(y.name, 'en', { numeric: true })).map(a => `<li><label><input type="checkbox" data-layer="a:${esc(a.id)}" ${h.has('a:' + a.id) ? '' : 'checked'}><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b></label></li>`).join('')}</ul></details></li>`;
+  const pickTracks = tr.length ? `<li class="sub"><details><summary>Pick individual tracks</summary><ul class="layers">${tr.map(t => `<li><label><input type="checkbox" data-track="${esc(t.id)}" ${hiddenTr.has(t.id) ? '' : 'checked'}><i style="background:#00e5ff"></i><b>${esc(t.name || 'Track')}</b><span>${esc(t.person || '')}</span></label></li>`).join('')}</ul></details></li>` : '';
   return `<h2>Layers</h2><p class="meta">Untick to hide on this phone. Hiding doesn't change anything for anyone else.</p>
-    <h3>Areas by person</h3><ul class="layers">${sorted.map(([g, as]) => row('g:' + g, cap(g), swatch(as[0]), `${as.length} area${as.length === 1 ? '' : 's'} · ${num(as.reduce((s, a) => s + hectares(a.geom), 0))} ha`, true)).join('') || '<li class="empty">No areas yet.</li>'}</ul>
+    <h3>Areas by person</h3><ul class="layers">${sorted.map(([g, as]) => row('g:' + g, cap(g), swatch(as[0]), `${as.length} area${as.length === 1 ? '' : 's'} · ${num(as.reduce((s, a) => s + hectares(a.geom), 0))} ha`, true) + pickAreas(as)).join('') || '<li class="empty">No areas yet.</li>'}</ul>
     <h3>Other</h3><ul class="layers">
       ${row('done', 'Completed areas ✓', 'repeating-linear-gradient(45deg,#888 0 3px,transparent 3px 6px)', `${done}`, false)}
-      ${row('tracks', 'Tracks and rides', '#00e5ff', `${tr}`, true)}
+      ${row('labels', 'Area names on the map', '#ffffff', '', false)}
+      ${row('tracks', 'Tracks and rides', '#00e5ff', `${tr.length}`, true)}
+      ${pickTracks}
     </ul>
     <div class="actions"><button type="button" class="ghost" data-layers-all>Show all</button><button type="button" class="primary" data-close>Done</button></div>`;
 }
@@ -715,6 +724,8 @@ function openLayers() {
   const card = $('#modalCard .layerspanel');  // fresh element each time, so listeners never pile up
   const redraw = () => { card.innerHTML = layersHTML(); card.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => { $('#modal').hidden = true; })); };
   card.addEventListener('change', e => {
+    const tid = e.target.dataset.track;
+    if (tid) { const t = new Set(lsGet('cm-hidden-tracks') || []); e.target.checked ? t.delete(tid) : t.add(tid); lsSet('cm-hidden-tracks', [...t]); renderTracks(); return; }
     const k = e.target.dataset.layer; if (!k) return;
     const h = hiddenLayers();
     e.target.checked ? h.delete(k) : h.add(k);
@@ -735,6 +746,12 @@ function openLayers() {
 }
 
 /* ---------- menu ---------- */
+function quickLayers() {
+  const h = hiddenLayers();
+  const groups = [...new Set(of('areas').map(groupOf))].sort();
+  const box = (key, label) => `<label class="chip"><input type="checkbox" data-layer="${esc(key)}" ${h.has(key) ? '' : 'checked'}><span>${esc(label)}</span></label>`;
+  return `<fieldset><legend>Show on my map</legend><div class="chips">${groups.map(g => box('g:' + g, cap(g))).join('')}${box('done', 'Completed')}${box('tracks', 'Tracks')}${box('labels', 'Names')}</div></fieldset>`;
+}
 async function openMenu() {
   const sites = S.sites.slice().sort((a, b) => a.name.localeCompare(b.name));
   const admin = isAdmin();
@@ -742,6 +759,7 @@ async function openMenu() {
     <h3>Site</h3><div class="chips">${sites.map(s => `<button type="button" class="chipbtn ${s.id === S.siteId ? 'on' : ''}" data-site="${esc(s.id)}">${esc(s.name)}</button>`).join('')}</div>
     ${admin ? '<button type="button" class="ghost" data-m="new-site">Add a site here</button>' : ''}
     <h3>Map</h3>
+    ${quickLayers()}
     <button type="button" class="ghost" data-m="layers">Layers: show, hide or delete</button>
     <button type="button" class="ghost" data-m="offline">Save this view for offline</button>
     ${admin ? '<button type="button" class="ghost" data-m="import-areas">Import areas from Avenza (KML / KMZ / GPX)</button>' : ''}
@@ -756,6 +774,11 @@ async function openMenu() {
     <div class="actions"><button type="button" data-close>Close</button></div></form>`;
   const p = modal(html);
   const card = $('#modalCard form');  // fresh element each time, so listeners never pile up
+  card.addEventListener('change', e => {
+    const k = e.target.dataset.layer; if (!k) return;
+    const h = hiddenLayers(); e.target.checked ? h.delete(k) : h.add(k);
+    lsSet(hiddenKey(), [...h]); renderAreas(); renderTracks();
+  });
   card.addEventListener('click', async e => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.site) { $('#modal').hidden = true; setSite(t.dataset.site, true); }
@@ -862,6 +885,15 @@ const ACTIONS = {
   'rec-track': () => toggleRecord(),
   'track-zoom': id => { const t = S.tracks.find(x => x.id === id); if (t) { S.sheet = 'min'; renderTop(); fitB(L.geoJSON(t.geom).getBounds()); } },
   'track-del': async id => { if (await ask('Delete this track?', 'Delete')) removeRow('tracks', id); },
+  'hide-area': id => {
+    const h = hiddenLayers(), k = 'a:' + id;
+    if (h.has(k)) h.delete(k); else { h.add(k); S.sel = null; }
+    lsSet(hiddenKey(), [...h]); renderAll();
+  },
+  'del-area': async id => {
+    if (await ask(`Delete area <b>${esc(areaById(id)?.name)}</b> for everyone? Its records are kept.`, 'Delete')) { S.sel = null; await removeRow('areas', id); }
+  },
+  'track-hide': id => { const h = new Set(lsGet('cm-hidden-tracks') || []); h.add(id); lsSet('cm-hidden-tracks', [...h]); map.closePopup(); renderTracks(); },
   'req-show': id => showRequest(S.edit_requests.find(r => r.id === id)),
   'req-approve': id => decide(S.edit_requests.find(r => r.id === id), true),
   'req-reject': id => decide(S.edit_requests.find(r => r.id === id), false)
@@ -964,11 +996,7 @@ async function boot() {
   S.me = await store.me() || await join();
   store.subscribe(onChange);
   await reload();
-  // Demo: load the sample sheet once so there is history to look at.
-  if (store.demo && !lsGet('cm-demo-seeded') && S.siteId) {
-    lsSet('cm-demo-seeded', true);
-    try { const txt = await (await fetch('samples/mynydd-ddu-sheet.csv')).text(); await bulkRecords(sheetToRecords(txt, S.siteId)); } catch { /* no sample */ }
-  }
+  
   // Demo: Charlie's real Dalarwen map from his Avenza export (also for people who opened the earlier demo).
   const dal = S.sites.find(s => norm(s.name) === 'dalarwen');
   if (store.demo && !lsGet('cm-demo-kml') && dal) {

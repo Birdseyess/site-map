@@ -188,24 +188,8 @@ async function demoStore(cfg) {
   };
 }
 
-// Sample site with made-up strips around the default view, so there is something to tap.
-function demoSeed(cfg) {
-  const { lat, lng } = cfg.defaultView;
-  const site = { id: crypto.randomUUID(), name: 'Mynydd Ddu', center_lat: lat, center_lng: lng, zoom: 17, created_at: new Date().toISOString() };
-  const site2 = { id: crypto.randomUUID(), name: 'Dalarwen', center_lat: null, center_lng: null, zoom: null, created_at: new Date().toISOString() };
-  const mLat = 1 / 111320, mLng = 1 / (111320 * Math.cos(lat * Math.PI / 180));
-  const names = ['bird 1', 'pablo 1', 'pablo 2', 'pablo 3', 'dan 1', 'lee 1', 'lee 2', 'lee 3', 'lee 4', 'jac 1', 'ben 1', 'ben 2', 'ben 3', 'ben 4', 'rohan 1'];
-  const statuses = ['felled', 'felled', 'progress', 'progress', 'felled', 'done', 'done', 'progress', 'todo', 'felled', 'done', 'felled', 'progress', 'todo', 'todo'];
-  const w = 38, h = 120, skew = 30;
-  const areas = names.map((name, i) => {
-    const col = i % 5, row = Math.floor(i / 5);
-    const x0 = (col - 2.5) * (w + 4), y0 = (1 - row) * (h + 6) - h / 2;
-    const pts = [[x0, y0], [x0 + w, y0], [x0 + w + skew, y0 + h], [x0 + skew, y0 + h], [x0, y0]];
-    return {
-      id: crypto.randomUUID(), site_id: site.id, name, status: statuses[i], notes: '',
-      geom: { type: 'Polygon', coordinates: [pts.map(([x, y]) => [+(lng + x * mLng).toFixed(7), +(lat + y * mLat).toFixed(7)])] },
-      updated_by: 'demo', updated_at: new Date().toISOString(), created_at: new Date().toISOString()
-    };
-  });
-  return { sites: [site, site2], members: [], areas, records: [], tracks: [], edit_requests: [], seeded: false };
+// Demo start: one site, Dalarwen. Its areas load from samples/dalarwen.kml on first run (see boot in app.js).
+function demoSeed() {
+  const site = { id: crypto.randomUUID(), name: 'Dalarwen', center_lat: null, center_lng: null, zoom: null, created_at: new Date().toISOString() };
+  return { sites: [site], members: [], areas: [], records: [], tracks: [], edit_requests: [], seeded: false };
 }

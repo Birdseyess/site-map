@@ -15,10 +15,8 @@ window.APP_CONFIG = {
   statuses: [
     { key: 'todo',     label: 'Not started',  color: '#d8d8d0' },
     { key: 'progress', label: 'In progress',  color: '#f08a24' },
-    { key: 'felled',   label: 'Felled',       color: '#c8412f' },
     { key: 'done',     label: 'Complete',     color: '#2f8f4e' },
     { key: 'hold',     label: 'On hold / no-go', color: '#1c1c1c' },
-    { key: 'water',    label: 'Water / wet ground', color: '#3a7bd5' }
   ],
 
   // Suggestions shown in the Tools box (people can still type anything).

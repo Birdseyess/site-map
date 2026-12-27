@@ -215,5 +215,7 @@ legend { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
 .btnlink { display: flex; align-items: center; text-decoration: none; color: inherit; margin-bottom: 6px; }
 .joinhelp { margin-top: 16px !important; text-align: center; }
 .joinhelp a { color: #fff; }
+.layers .sub { padding-left: 28px; }
+.layers .sub summary { font-size: .9em; opacity: .75; padding: 6px 0; }
 
 @media (prefers-reduced-motion: reduce) { #sheet { transition: none; } }
