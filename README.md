@@ -8,6 +8,7 @@ A phone-friendly web app that puts the work areas and the daily record sheet tog
 - **Editing areas**: admins (Charlie) draw and reshape areas directly. Crew can **suggest** a new area or shape; it goes to the **Requests** tab for an admin to approve.
 - **GPS**: the locate button shows where you are. **Track** records a walk. You can also upload a GPX/KML from a GPS unit or another app, either in the Tracks tab or attached to a record.
 - **No signal**: records save on the phone and upload when there's signal again (the top bar shows "2 to upload"). Map imagery you've viewed is kept, and **Menu → Save this view for offline** downloads the whole site beforehand.
+- **Total area**: every site has one whole-site boundary (a dashed outline under the other areas that can't be tapped). The **Areas** tab shows TOTAL AREA and COMPLETED (the hectares marked complete, as a share of the total).
 - **Sites**: one per spreadsheet tab (Dalarwen first, then the other Tywi sites as the project grows), switched from the site name at the top.
 
 ## Try it now (demo mode)
