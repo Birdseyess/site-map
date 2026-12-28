@@ -153,5 +153,5 @@ insert into public.app_secrets (key, value) values
   ('admin_code', 'change-me-admin-code');
 
 insert into public.sites (name, center_lat, center_lng, zoom) values
-  ('Mynydd Ddu', 52.136206, -3.77347, 17),
   ('Dalarwen', null, null, null);
+-- More Tywi sites: add them in the app (Menu > Add a site here) once you are an admin.
