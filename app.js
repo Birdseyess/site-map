@@ -6,7 +6,7 @@ const LW = { area: 3, selected: 5, boundary: 3, track: 5, ...C.lineWidths };  //
 const ST = Object.fromEntries(C.statuses.map(s => [s.key, s]));
 const S = {
   sites: [], members: [], areas: [], records: [], tracks: [], edit_requests: [],
-  siteId: null, me: null, sel: null, tab: 'records', person: '', q: '', sheet: 'half'
+  siteId: null, me: null, sel: null, tab: 'records', person: '', q: '', sheet: 'min', peek: false
 };
 let store;
 
@@ -287,12 +287,19 @@ function renderTracks() {
       .addTo(trackGroup);
   });
 }
-map.on('click', () => { if (S.sel && !editing && !drawing) { S.sel = null; renderAll(); } });
+map.on('click', () => { if (S.sel && !editing && !drawing) closeArea(); });
+// Opening an area lifts the panel if it was minimised; closing the area puts it back down.
+function closeArea() {
+  S.sel = null;
+  if (S.peek) S.sheet = 'min';
+  S.peek = false;
+  renderAll();
+}
 
 function select(id) {
   if (editing || drawing) return;
   S.sel = id;
-  if (S.sheet === 'min') S.sheet = 'half';
+  if (S.sheet === 'min') { S.sheet = 'half'; S.peek = true; }
   renderAll();
 }
 function fitB(b) {
@@ -508,10 +515,10 @@ function colourChoices(a) {
   const used = new Map();
   colouredAreas().forEach(x => { if (!used.has(x.color)) used.set(x.color, x.name.replace(/\s*\d+.*$/, '')); });
   const cur = a.color || '';
-  const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg}"></i>${esc(label)}</span></label>`;
+  const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" data-label="${esc(label)}" data-bg="${esc(bg)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg}"></i>${esc(label)}</span></label>`;
   const spare = (C.areaColours || []).filter(c => ![...used.keys()].some(u => alike(u, c))).slice(0, 15);
-  return `<div class="chips">${opt('', 'Status colour', ST[a.status]?.color || '#888') + [...used].map(([c, who]) => opt(c, who, c)).join('') + opt('none', 'Outline only', 'transparent')}</div>`
-    + (spare.length ? `<div class="swatches">${spare.map((c, i) => `<label class="chip"><input type="radio" name="color" value="${esc(c)}" aria-label="Spare colour ${i + 1}" ${c === cur ? 'checked' : ''}><span style="background:${esc(c)}"></span></label>`).join('')}</div>` : '');
+  return `<details class="pick"><summary><i></i><span></span></summary><div class="chips">${opt('', 'Status colour', ST[a.status]?.color || '#888') + [...used].map(([c, who]) => opt(c, who, c)).join('') + opt('none', 'Outline only', 'transparent')}</div>`
+    + (spare.length ? `<div class="swatches">${spare.map((c, i) => `<label class="chip"><input type="radio" name="color" value="${esc(c)}" aria-label="Spare colour ${i + 1}" data-label="New colour" data-bg="${esc(c)}" ${c === cur ? 'checked' : ''}><span style="background:${esc(c)}"></span></label>`).join('')}</div>` : '') + '</details>';
 }
 async function openAreaForm(a = {}, geom = null, asTotal = false) {
   const isNew = !a.id;
@@ -544,11 +551,21 @@ async function openAreaForm(a = {}, geom = null, asTotal = false) {
   // Typing a name we know picks that person's colour, unless a colour has been chosen by hand.
   const f = $('#modalCard form');
   let byHand = false;
-  f.addEventListener('change', e => { if (e.target.name === 'color') byHand = true; });
+  // The colour list stays shut until tapped, showing the current choice, and shuts again once one is picked.
+  const pick = f.querySelector('.pick');
+  const showPick = () => {
+    const r = f.querySelector('[name=color]:checked');
+    pick.querySelector('summary i').style.background = r?.dataset.bg || a.color || 'transparent';
+    pick.querySelector('summary span').textContent = r?.dataset.label || 'Choose a colour';
+  };
+  showPick();
+  pick.addEventListener('click', e => { if (e.target.tagName !== 'INPUT' && e.target.closest('.chip')) setTimeout(() => { pick.open = false; }); });
+  f.addEventListener('change', e => { if (e.target.name === 'color') { byHand = true; showPick(); } });
   f.elements.name.addEventListener('input', e => {
     if (byHand) return;
     const want = personColour(e.target.value.trim(), a.id) ?? (a.color || '');
     f.querySelectorAll('[name=color]').forEach(r => { r.checked = r.value === want; });
+    showPick();
   });
   return p;
 }
@@ -556,7 +573,7 @@ document.addEventListener('click', async e => {
   if (e.target.id !== 'delArea') return;
   const id = S.sel;
   $('#modal').hidden = true;
-  if (id && await ask(`Delete area <b>${esc(areaById(id)?.name)}</b>? Its records are kept.`, 'Delete')) { S.sel = null; await removeRow('areas', id); }
+  if (id && await ask(`Delete area <b>${esc(areaById(id)?.name)}</b>? Its records are kept.`, 'Delete')) { closeArea(); await removeRow('areas', id); }
 });
 
 /* ---------- writes ---------- */
@@ -955,7 +972,7 @@ function exportCSV() {
 const ACTIONS = {
   tab: id => { S.tab = id; renderSheet(); },
   'sel-area': id => { select(id); const l = areaLayers.get(id); if (l) fitB(l.getBounds()); },
-  'close-area': () => { S.sel = null; renderAll(); },
+  'close-area': closeArea,
   'add-record': () => openRecordForm({ area_ids: S.sel ? [S.sel] : [] }),
   'edit-record': id => openRecordForm(S.records.find(r => r.id === id)),
   'edit-area': id => openAreaForm(areaById(id)),
@@ -978,7 +995,7 @@ const ACTIONS = {
   'edit-total': id => startShapeEdit(id),
   'hide-area': id => {
     const h = hiddenLayers(), k = 'a:' + id;
-    if (h.has(k)) h.delete(k); else { h.add(k); S.sel = null; }
+    if (h.has(k)) h.delete(k); else { h.add(k); closeArea(); }
     lsSet(hiddenKey(), [...h]); renderAll();
   },
   'del-area': async id => {
@@ -1011,7 +1028,7 @@ document.addEventListener('input', e => {
     ACTIONS.qh = setTimeout(() => { renderSheet(); const i = $('#fQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250);
   }
 });
-$('#handle').addEventListener('click', () => { S.sheet = { min: 'half', half: 'full', full: 'min' }[S.sheet]; renderTop(); });
+$('#handle').addEventListener('click', () => { S.sheet = { min: 'half', half: 'full', full: 'min' }[S.sheet]; S.peek = false; renderTop(); });
 $('#siteBtn').addEventListener('click', openMenu);
 $('#menuBtn').addEventListener('click', openMenu);
 $('#locBtn').addEventListener('click', toggleLocate);

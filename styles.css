@@ -185,11 +185,20 @@ form > .ghost { display: block; width: 100%; text-align: left; margin-bottom: 6p
 fieldset { border: 0; padding: 0; margin: 0 0 10px; }
 legend { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 170px; overflow-y: auto; }
-.chip { margin: 0 !important; }
-.chip input { position: absolute; opacity: 0; }
+.chip { margin: 0 !important; position: relative; }
+/* Kept inside its own chip and out of the way of taps, or it covers the chips next to it. */
+form .chip input[name] { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; margin: 0; padding: 0; opacity: 0; pointer-events: none; }
 .chip span { display: inline-flex; align-items: center; min-height: 40px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line); font-weight: 500; }
 .chip input:checked + span { background: var(--forest2); color: #fff; border-color: var(--forest2); }
 .chip input:focus-visible + span { outline: 3px solid var(--vis); }
+.pick { border: 1px solid var(--line); border-radius: 10px; }
+.pick summary { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 0 12px; cursor: pointer; list-style: none; font-size: 16px; }
+.pick summary::-webkit-details-marker { display: none; }
+.pick summary::after { content: ''; width: 8px; height: 8px; margin: -4px 4px 0 auto; border: solid var(--mut); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.pick[open] summary::after { margin-top: 4px; transform: rotate(225deg); }
+.pick summary i { width: 22px; height: 22px; border-radius: 6px; border: 3px solid var(--vis); }
+.pick .chips { max-height: none; padding: 4px 10px 0; }
+.pick .swatches { padding: 0 10px 12px; }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .swatches .chip span { width: 40px; padding: 0; border-radius: 10px; border: 3px solid var(--vis); }
 .swatches .chip input:checked + span { border-color: var(--vis); box-shadow: 0 0 0 2px var(--bg), 0 0 0 5px var(--ink); }
