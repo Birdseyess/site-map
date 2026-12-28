@@ -495,12 +495,6 @@ async function openRecordForm(r = {}) {
 // then the spare ones from config.js that don't look like a colour already taken.
 const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const alike = (a, b) => /^#[0-9a-f]{6}/i.test(a) && /^#[0-9a-f]{6}/i.test(b) && Math.hypot(...rgb(a).map((v, i) => v - rgb(b)[i])) < 60;
-// A border to go with a colour: a darker shade of it, or a lighter one if it's already very dark.
-const edge = c => {
-  if (!/^#[0-9a-f]{6}$/i.test(c)) return 'var(--vis)';
-  const v = rgb(c), dark = v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11 < 60;
-  return `rgb(${v.map(x => Math.round(dark ? x + (255 - x) * 0.5 : x * 0.55)).join(',')})`;
-};
 // Everyone keeps one colour. It's found from the name before the number ("North 2" -> North): this site's areas first,
 // then other sites, then suggestions still waiting, so a colour someone has just asked for isn't offered to anyone else.
 const colouredAreas = () => [...areasOf(), ...S.areas.filter(x => x.site_id !== S.siteId && !isTotal(x)), ...S.edit_requests.filter(r => r.status === 'pending' && r.proposed?.name).map(r => r.proposed)]
@@ -514,10 +508,10 @@ function colourChoices(a) {
   const used = new Map();
   colouredAreas().forEach(x => { if (!used.has(x.color)) used.set(x.color, x.name.replace(/\s*\d+.*$/, '')); });
   const cur = a.color || '';
-  const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg};border-color:${edge(bg)}"></i>${esc(label)}</span></label>`;
+  const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg}"></i>${esc(label)}</span></label>`;
   const spare = (C.areaColours || []).filter(c => ![...used.keys()].some(u => alike(u, c))).slice(0, 15);
   return `<div class="chips">${opt('', 'Status colour', ST[a.status]?.color || '#888') + [...used].map(([c, who]) => opt(c, who, c)).join('') + opt('none', 'Outline only', 'transparent')}</div>`
-    + (spare.length ? `<div class="swatches">${spare.map((c, i) => `<label class="chip"><input type="radio" name="color" value="${esc(c)}" aria-label="Spare colour ${i + 1}" ${c === cur ? 'checked' : ''}><span style="background:${esc(c)};border-color:${edge(c)}"></span></label>`).join('')}</div>` : '');
+    + (spare.length ? `<div class="swatches">${spare.map((c, i) => `<label class="chip"><input type="radio" name="color" value="${esc(c)}" aria-label="Spare colour ${i + 1}" ${c === cur ? 'checked' : ''}><span style="background:${esc(c)}"></span></label>`).join('')}</div>` : '');
 }
 async function openAreaForm(a = {}, geom = null, asTotal = false) {
   const isNew = !a.id;
