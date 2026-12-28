@@ -52,6 +52,11 @@ function hectares(g) {
   const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
   return polys.reduce((s, rings) => s + ringArea(rings[0]) - rings.slice(1).reduce((x, r) => x + ringArea(r), 0), 0) / 10000;
 }
+// "0.25 ha", or "0.22 ha → 0.25 ha" when a new shape changes the size.
+function sizeText(geom, old) {
+  const now = num(hectares(geom)) + ' ha', was = old ? num(hectares(old)) + ' ha' : now;
+  return was === now ? now : `${was} → ${now}`;
+}
 function dist([x1, y1], [x2, y2]) {
   const a = Math.sin(rad(y2 - y1) / 2) ** 2 + Math.cos(rad(y1)) * Math.cos(rad(y2)) * Math.sin(rad(x2 - x1) / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(a));
@@ -394,7 +399,7 @@ function requestsView() {
     const a = r.area_id && areaById(r.area_id);
     const what = a ? `Change to <b>${esc(a.name)}</b>` : `New area <b>${esc(r.proposed?.name || '')}</b>`;
     return `<li class="rec req ${r.status}"><div class="rec-main">${what}<span class="pill ${r.status}">${r.status}</span></div>
-      <div class="rec-sub"><span>from ${esc(r.requested_by)}</span>${r.proposed?.status ? `<span>${esc(ST[r.proposed.status]?.label || r.proposed.status)}</span>` : ''}</div>
+      <div class="rec-sub"><span>from ${esc(r.requested_by)}</span>${r.proposed?.geom ? `<span>${sizeText(r.proposed.geom, r.status === 'pending' ? a?.geom : null)}</span>` : ''}${r.proposed?.status ? `<span>${esc(ST[r.proposed.status]?.label || r.proposed.status)}</span>` : ''}</div>
       ${r.note ? `<p class="rec-note">${esc(r.note)}</p>` : ''}
       <span class="act"><button class="mini" data-act="req-show" data-id="${esc(r.id)}">Show</button>
       ${isAdmin() && r.status === 'pending' ? `<button class="mini ok" data-act="req-approve" data-id="${esc(r.id)}">Approve</button><button class="mini" data-act="req-reject" data-id="${esc(r.id)}">Reject</button>` : ''}</span></li>`;
@@ -497,6 +502,7 @@ async function openAreaForm(a = {}, geom = null, asTotal = false) {
   const admin = isAdmin();
   const makeTotal = admin && (a.is_total === true || asTotal || (isNew && !totalOf()));
   return modal(`<form><h2>${isNew ? 'New area' : esc(a.name)}</h2>
+    ${geom ? `<p class="meta">Size: <b>${sizeText(geom)}</b></p>` : ''}
     <label>Name <input name="name" required value="${esc(a.name || (makeTotal && isNew ? 'Total area' : ''))}"></label>
     ${admin ? `<label class="inline"><input type="checkbox" name="is_total" ${makeTotal ? 'checked' : ''} style="width:24px;height:24px;margin:0"> This is the whole site: the total area boundary</label>` : ''}
     <label>Status <select name="status">${C.statuses.map(s => `<option value="${s.key}" ${s.key === (a.status || 'todo') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
@@ -590,9 +596,9 @@ function startShapeEdit(id) {
       endEdit();
       if (isAdmin()) await patch('areas', id, { geom, updated_by: S.me.name, updated_at: new Date().toISOString() });
       else {
-        await modal(`<form><h2>Suggest new shape for ${esc(a.name)}</h2><label>Note for the admin <input name="note" placeholder="e.g. boundary is actually along the ditch"></label><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Send request</button></div></form>`,
+        const sent = await modal(`<form><h2>Suggest new shape for ${esc(a.name)}</h2><p class="meta">Size: <b>${sizeText(geom, a.geom)}</b></p><label>Note for the admin <input name="note" placeholder="e.g. boundary is actually along the ditch"></label><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Send request</button></div></form>`,
           fd => save('edit_requests', { id: uuid(), site_id: S.siteId, area_id: id, proposed: { name: a.name, status: a.status, notes: a.notes, geom }, note: String(fd.get('note') || ''), requested_by: S.me.name, status: 'pending', created_by: S.me.id }));
-        toast('Sent to the site admin to approve');
+        if (sent) toast('Sent to the site admin to approve');
       }
     }, true]
   ]);
@@ -615,6 +621,7 @@ function showRequest(r) {
   previewGroup.clearLayers();
   if (!r.proposed?.geom) return;
   const l = L.geoJSON(r.proposed.geom, { style: { color: '#00e5ff', weight: 3, dashArray: '8 6', fillOpacity: 0.15 } }).addTo(previewGroup);
+  l.bindTooltip(sizeText(r.proposed.geom), { permanent: true, direction: 'center', className: 'area-label' });
   S.sheet = 'min'; renderTop();
   fitB(l.getBounds());
   setTimeout(() => previewGroup.clearLayers(), 15000);
