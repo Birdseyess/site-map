@@ -319,10 +319,14 @@ function fitSite() {
 /* ---------- sheet panel ---------- */
 function renderAll() { renderAreas(); renderTracks(); renderTop(); renderSheet(); }
 
+// Tall enough to reach the map's own buttons, so it has to go over them.
+const isTall = h => h > $('#sheet').parentElement.clientHeight - 260;
 function renderTop() {
   $('#siteName').textContent = site()?.name || 'Choose site';
   $('#who').textContent = S.me ? S.me.name + (isAdmin() ? ' · admin' : '') : '';
-  $('#sheet').className = S.sheet;
+  if (S.dragging) return;
+  $('#sheet').style.setProperty('--h', (S.height || 0) + 'px');
+  $('#sheet').className = S.sheet + (S.sheet === 'free' && isTall(S.height) ? ' tall' : '');
 }
 
 function renderSheet() {
@@ -1040,40 +1044,52 @@ document.addEventListener('input', e => {
     ACTIONS.qh = setTimeout(() => { renderSheet(); const i = $('#fQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250);
   }
 });
-// The grey bar: tap to open or close the panel, drag to any of its three sizes.
+// The grey bar: tap to open or close the panel, or drag it and it stays where you let go.
 {
-  const h = $('#handle'), sh = $('#sheet');
-  const sizes = () => { const H = sh.parentElement.clientHeight; return { min: 72, half: H * 0.46, full: H - 20 }; };  // as in styles.css
+  const h = $('#handle'), sh = $('#sheet'), MIN = 72;  // as in styles.css
+  const room = () => sh.parentElement.clientHeight;
   const setSheet = s => { S.sheet = s; S.peek = false; renderTop(); };
   let drag = null, dragged = false;
+  // While dragging, the panel is laid out once at full height and only slid up and down, which keeps it smooth.
+  const slide = () => { sh.style.transform = `translateY(${drag.max - drag.now}px)`; sh.classList.toggle('tall', isTall(drag.now)); };
   h.addEventListener('pointerdown', e => {
-    if (e.button) return;
+    if (e.button || drag) return;
     dragged = false;
-    drag = { y: e.clientY, from: sh.offsetHeight, now: sh.offsetHeight };
+    drag = { id: e.pointerId, y: e.clientY, from: sh.offsetHeight, now: sh.offsetHeight, max: room() - 20 };
     h.setPointerCapture(e.pointerId);
   });
   h.addEventListener('pointermove', e => {
-    if (!drag || (!dragged && Math.abs(e.clientY - drag.y) < 8)) return;
-    dragged = true;
-    const z = sizes();
-    drag.now = Math.max(z.min, Math.min(z.full, drag.from + drag.y - e.clientY));
-    sh.className = (S.sheet === 'min' ? 'half' : S.sheet) + ' dragging';
-    sh.style.height = drag.now + 'px';
+    if (drag?.id !== e.pointerId) return;
+    if (!dragged) {
+      if (Math.abs(e.clientY - drag.y) < 6) return;
+      dragged = S.dragging = true;
+      drag.y += Math.sign(e.clientY - drag.y) * 6;  // take off those first few pixels, so it doesn't jump
+      sh.className = 'dragging';
+      sh.style.height = drag.max + 'px';
+    }
+    drag.now = Math.max(MIN, Math.min(drag.max, drag.from + drag.y - e.clientY));
+    slide();
   });
   const end = e => {
-    if (!drag) return;
-    const { from, now } = drag;
+    if (drag?.id !== e.pointerId) return;
+    const { now } = drag;
     drag = null;
-    sh.style.height = '';
     if (!dragged) return;
-    // Settle on the nearest size in the direction it was dragged; a tiny drag changes nothing.
-    const z = sizes(), way = now - from;
-    const to = Object.keys(z).filter(k => k !== S.sheet && (z[k] - from) * way > 0).sort((a, b) => Math.abs(z[a] - now) - Math.abs(z[b] - now))[0];
-    if (e.type === 'pointerup' && Math.abs(way) > 25 && to) setSheet(to); else renderTop();
+    // Fix it at the height it was let go, without animating.
+    S.dragging = false;
+    sh.style.transform = '';
+    sh.style.height = now + 'px';
+    sh.offsetHeight;
+    if (now < MIN + 50) setSheet('min');  // too small to show anything, so tuck it away
+    else { S.height = now; setSheet('free'); }
+    sh.style.height = '';
   };
   h.addEventListener('pointerup', end);
   h.addEventListener('pointercancel', end);
-  h.addEventListener('click', () => { if (dragged) { dragged = false; return; } setSheet(S.sheet === 'min' ? 'half' : 'min'); });
+  h.addEventListener('click', () => {
+    if (dragged) { dragged = false; return; }
+    setSheet(S.sheet !== 'min' ? 'min' : S.height ? 'free' : 'half');  // opens at the height it was last left
+  });
 }
 $('#siteBtn').addEventListener('click', openMenu);
 $('#menuBtn').addEventListener('click', openMenu);

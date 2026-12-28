@@ -77,16 +77,17 @@ main { position: relative; flex: 1; }
 }
 #sheet.min { height: 72px; }
 #sheet.half { height: 46%; }
-#sheet.full { height: calc(100% - 20px); z-index: 1050; }  /* above the map's own buttons */
+#sheet.free { height: min(var(--h), calc(100% - 20px)); }  /* wherever it was dragged to */
+#sheet.tall { z-index: 1050; }  /* above the map's own buttons */
 .sheethead { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px; }
-#sheet.dragging { transition: none; }
+#sheet.dragging { transition: none; will-change: transform; }
 #handle { touch-action: none; cursor: grab; flex: 1; height: 44px; background: none; border: 0; display: grid; place-items: center; }
 #handle i { width: 46px; height: 5px; border-radius: 3px; background: var(--line); }
 #sheetBody { overflow-y: auto; padding: 0 14px 18px; flex: 1; overscroll-behavior: contain; }
 #sheet.min #sheetBody { display: none; }
 
 @media (min-width: 900px) {
-  #sheet, #sheet.min, #sheet.half, #sheet.full { top: 0; right: auto; width: 400px; height: auto; border-radius: 0; }
+  #sheet, #sheet.min, #sheet.half, #sheet.free { top: 0; right: auto; width: 400px; height: auto; border-radius: 0; }
   #sheet.min #sheetBody { display: block; }
   .sheethead { display: none; }
   #sheetBody { padding-top: 12px; }
