@@ -402,14 +402,15 @@ function tracksView() {
 
 function requestsView() {
   const rq = of('edit_requests').slice().sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || String(b.created_at).localeCompare(String(a.created_at)));
-  return rq.length ? `<ul class="recs">${rq.map(r => {
+  const old = isAdmin() ? rq.filter(r => r.status !== 'pending').length : 0;
+  return rq.length ? `${old ? '<div class="filters"><button class="ghost" data-act="req-clear">Clear request history</button></div>' : ''}<ul class="recs">${rq.map(r => {
     const a = r.area_id && areaById(r.area_id);
     const what = a ? `Change to <b>${esc(a.name)}</b>` : `New area <b>${esc(r.proposed?.name || '')}</b>`;
     return `<li class="rec req ${r.status}"><div class="rec-main">${what}<span class="pill ${r.status}">${r.status}</span></div>
       <div class="rec-sub"><span>from ${esc(r.requested_by)}</span>${r.proposed?.geom ? `<span>${sizeText(r.proposed.geom, r.status === 'pending' ? a?.geom : null)}</span>` : ''}${r.proposed?.status ? `<span>${esc(ST[r.proposed.status]?.label || r.proposed.status)}</span>` : ''}</div>
       ${r.note ? `<p class="rec-note">${esc(r.note)}</p>` : ''}
       <span class="act"><button class="mini" data-act="req-show" data-id="${esc(r.id)}">Show</button>
-      ${isAdmin() && r.status === 'pending' ? `<button class="mini ok" data-act="req-approve" data-id="${esc(r.id)}">Approve</button><button class="mini" data-act="req-reject" data-id="${esc(r.id)}">Reject</button>` : ''}</span></li>`;
+      ${isAdmin() && r.status === 'pending' ? `<button class="mini ok" data-act="req-approve" data-id="${esc(r.id)}">Approve</button><button class="mini" data-act="req-reject" data-id="${esc(r.id)}">Reject</button>` : ''}${isAdmin() && r.status !== 'pending' ? `<button class="mini" data-act="req-del" data-id="${esc(r.id)}">Delete</button>` : ''}</span></li>`;
   }).join('')}</ul>` : `<p class="empty">No edit requests. When crew suggest a change to an area it shows here${isAdmin() ? ' for you to approve' : ''}.</p>`;
 }
 
@@ -844,9 +845,12 @@ function openLayers() {
 /* ---------- menu ---------- */
 function quickLayers() {
   const h = hiddenLayers();
-  const groups = [...new Set(areasOf().map(groupOf))].sort();
-  const box = (key, label) => `<label class="chip"><input type="checkbox" data-layer="${esc(key)}" ${h.has(key) ? '' : 'checked'}><span>${esc(label)}</span></label>`;
-  return `<fieldset><legend>Show on my map</legend><div class="chips">${groups.map(g => box('g:' + g, cap(g))).join('')}${box('done', 'Completed')}${box('tracks', 'Tracks')}${totalOf() ? box('total', 'Boundary') : ''}${box('labels', 'Names')}</div></fieldset>`;
+  const people = new Map();  // each person's name and colour
+  areasOf().forEach(a => { const g = groupOf(a); if (!people.has(g)) people.set(g, swatch(a)); });
+  const box = (key, label, bg) => `<label><input type="checkbox" data-layer="${esc(key)}" ${h.has(key) ? '' : 'checked'}>${bg ? `<i style="background:${esc(bg)}"></i>` : ''}<span>${esc(label)}</span></label>`;
+  return `<h4>Show on my map</h4>
+    ${people.size ? `<div class="quick">${[...people].sort((a, b) => a[0].localeCompare(b[0])).map(([g, bg]) => box('g:' + g, cap(g), bg)).join('')}</div>` : ''}
+    <div class="quick">${box('done', 'Completed')}${box('tracks', 'Tracks')}${totalOf() ? box('total', 'Boundary') : ''}${box('labels', 'Names')}</div>`;
 }
 async function openMenu() {
   const sites = S.sites.slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -1004,7 +1008,15 @@ const ACTIONS = {
   'track-hide': id => { const h = new Set(lsGet('cm-hidden-tracks') || []); h.add(id); lsSet('cm-hidden-tracks', [...h]); map.closePopup(); renderTracks(); },
   'req-show': id => showRequest(S.edit_requests.find(r => r.id === id)),
   'req-approve': id => decide(S.edit_requests.find(r => r.id === id), true),
-  'req-reject': id => decide(S.edit_requests.find(r => r.id === id), false)
+  'req-reject': id => decide(S.edit_requests.find(r => r.id === id), false),
+  // Only answered requests can be deleted, so a waiting one is never lost by accident.
+  'req-del': async id => { if (await ask('Delete this request from the history? The map stays as it is.', 'Delete')) await removeRow('edit_requests', id); },
+  'req-clear': async () => {
+    const ids = of('edit_requests').filter(r => r.status !== 'pending').map(r => r.id);
+    if (!await ask(`Delete <b>${ids.length}</b> answered request${ids.length === 1 ? '' : 's'} on this site for everyone? This can't be undone. The map stays as it is, and requests still waiting are kept.`, 'Delete')) return;
+    for (const id of ids) await removeRow('edit_requests', id);
+    toast('Request history cleared');
+  }
 };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
@@ -1028,7 +1040,41 @@ document.addEventListener('input', e => {
     ACTIONS.qh = setTimeout(() => { renderSheet(); const i = $('#fQ'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250);
   }
 });
-$('#handle').addEventListener('click', () => { S.sheet = { min: 'half', half: 'full', full: 'min' }[S.sheet]; S.peek = false; renderTop(); });
+// The grey bar: tap to open or close the panel, drag to any of its three sizes.
+{
+  const h = $('#handle'), sh = $('#sheet');
+  const sizes = () => { const H = sh.parentElement.clientHeight; return { min: 72, half: H * 0.46, full: H - 20 }; };  // as in styles.css
+  const setSheet = s => { S.sheet = s; S.peek = false; renderTop(); };
+  let drag = null, dragged = false;
+  h.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    dragged = false;
+    drag = { y: e.clientY, from: sh.offsetHeight, now: sh.offsetHeight };
+    h.setPointerCapture(e.pointerId);
+  });
+  h.addEventListener('pointermove', e => {
+    if (!drag || (!dragged && Math.abs(e.clientY - drag.y) < 8)) return;
+    dragged = true;
+    const z = sizes();
+    drag.now = Math.max(z.min, Math.min(z.full, drag.from + drag.y - e.clientY));
+    sh.className = (S.sheet === 'min' ? 'half' : S.sheet) + ' dragging';
+    sh.style.height = drag.now + 'px';
+  });
+  const end = e => {
+    if (!drag) return;
+    const { from, now } = drag;
+    drag = null;
+    sh.style.height = '';
+    if (!dragged) return;
+    // Settle on the nearest size in the direction it was dragged; a tiny drag changes nothing.
+    const z = sizes(), way = now - from;
+    const to = Object.keys(z).filter(k => k !== S.sheet && (z[k] - from) * way > 0).sort((a, b) => Math.abs(z[a] - now) - Math.abs(z[b] - now))[0];
+    if (e.type === 'pointerup' && Math.abs(way) > 25 && to) setSheet(to); else renderTop();
+  };
+  h.addEventListener('pointerup', end);
+  h.addEventListener('pointercancel', end);
+  h.addEventListener('click', () => { if (dragged) { dragged = false; return; } setSheet(S.sheet === 'min' ? 'half' : 'min'); });
+}
 $('#siteBtn').addEventListener('click', openMenu);
 $('#menuBtn').addEventListener('click', openMenu);
 $('#locBtn').addEventListener('click', toggleLocate);
