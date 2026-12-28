@@ -1046,16 +1046,19 @@ document.addEventListener('input', e => {
 });
 // The grey bar: tap to open or close the panel, or drag it and it stays where you let go.
 {
-  const h = $('#handle'), sh = $('#sheet'), MIN = 72;  // as in styles.css
+  const h = $('#handle'), sh = $('#sheet'), head = $('.sheethead');
+  // Height when minimised: the bar plus the gap phones keep for their own swipe bar.
+  const minH = () => head.offsetHeight + parseFloat(getComputedStyle(sh).paddingBottom) + 16;
   const room = () => sh.parentElement.clientHeight;
   const setSheet = s => { S.sheet = s; S.peek = false; renderTop(); };
   let drag = null, dragged = false;
   // While dragging, the panel is laid out once at full height and only slid up and down, which keeps it smooth.
   const slide = () => { sh.style.transform = `translateY(${drag.max - drag.now}px)`; sh.classList.toggle('tall', isTall(drag.now)); };
   h.addEventListener('pointerdown', e => {
-    if (e.button || drag) return;
+    if (e.button || !e.isPrimary) return;
+    if (drag) finish();  // the last drag was cut off by the phone
     dragged = false;
-    drag = { id: e.pointerId, y: e.clientY, from: sh.offsetHeight, now: sh.offsetHeight, max: room() - 20 };
+    drag = { id: e.pointerId, y: e.clientY, from: sh.offsetHeight, now: sh.offsetHeight, min: minH(), max: room() - 20 };
     h.setPointerCapture(e.pointerId);
   });
   h.addEventListener('pointermove', e => {
@@ -1067,12 +1070,11 @@ document.addEventListener('input', e => {
       sh.className = 'dragging';
       sh.style.height = drag.max + 'px';
     }
-    drag.now = Math.max(MIN, Math.min(drag.max, drag.from + drag.y - e.clientY));
+    drag.now = Math.max(drag.min, Math.min(drag.max, drag.from + drag.y - e.clientY));
     slide();
   });
-  const end = e => {
-    if (drag?.id !== e.pointerId) return;
-    const { now } = drag;
+  const finish = () => {
+    const { now, min } = drag;
     drag = null;
     if (!dragged) return;
     // Fix it at the height it was let go, without animating.
@@ -1080,12 +1082,14 @@ document.addEventListener('input', e => {
     sh.style.transform = '';
     sh.style.height = now + 'px';
     sh.offsetHeight;
-    if (now < MIN + 50) setSheet('min');  // too small to show anything, so tuck it away
+    if (now < min + 50) setSheet('min');  // too small to show anything, so tuck it away
     else { S.height = now; setSheet('free'); }
     sh.style.height = '';
   };
-  h.addEventListener('pointerup', end);
-  h.addEventListener('pointercancel', end);
+  const end = e => { if (drag?.id === e.pointerId) finish(); };
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => h.addEventListener(t, end));
+  // Some phones ignore touch-action in the styles and try to scroll the page instead, which cuts the drag off.
+  h.addEventListener('touchmove', e => { if (e.cancelable) e.preventDefault(); }, { passive: false });
   h.addEventListener('click', () => {
     if (dragged) { dragged = false; return; }
     setSheet(S.sheet !== 'min' ? 'min' : S.height ? 'free' : 'half');  // opens at the height it was last left

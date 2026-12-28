@@ -1,10 +1,10 @@
 // Offline support: app files, libraries and map tiles you've viewed (or saved) work without signal.
-const SHELL = 'cm-shell-v19', LIBS = 'cm-libs-v1', TILES = 'cm-tiles-v1';
+const SHELL = 'cm-shell-v20', LIBS = 'cm-libs-v1', TILES = 'cm-tiles-v1';
 const FILES = ['./', 'index.html', 'help.html', 'styles.css', 'app.js', 'store.js', 'config.js', 'manifest.webmanifest', 'icon.svg'];
 const TILE_HOSTS = ['server.arcgisonline.com', 'tile.openstreetmap.org'];
 const LIB_HOSTS = ['cdnjs.cloudflare.com', 'unpkg.com', 'cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
-self.addEventListener('install', e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES))); self.skipWaiting(); });
+self.addEventListener('install', e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 
 async function cacheFirst(req, name) {
@@ -16,7 +16,7 @@ async function cacheFirst(req, name) {
 }
 async function networkFirst(req) {
   try {
-    const res = await fetch(req);
+    const res = await fetch(req.mode === 'navigate' ? req.url : req, { cache: 'no-cache' });  // always ask for the newest, or phones can mix old and new files
     if (res.ok) (await caches.open(SHELL)).put(req, res.clone());
     return res;
   } catch {
