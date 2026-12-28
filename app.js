@@ -25,6 +25,11 @@ const isAdmin = () => S.me?.role === 'admin';
 const site = () => S.sites.find(s => s.id === S.siteId);
 const of = t => S[t].filter(r => r.site_id === S.siteId);
 const areaById = id => S.areas.find(a => a.id === id);
+// Every site has one "total area": the whole-site boundary. It is drawn under the other areas, can't be tapped,
+// and is left out of the lists, records and the per-person layers.
+const isTotal = a => a.is_total === true;
+const totalOf = () => of('areas').find(isTotal);
+const areasOf = () => of('areas').filter(a => !isTotal(a));
 const canEdit = r => isAdmin() || r.created_by === S.me?.id;
 const num = n => (Math.round(n * 100) / 100).toLocaleString('en-GB');
 
@@ -172,7 +177,7 @@ function splitLabel(label) {
   });
 }
 function matchAreas(label, siteId) {
-  const areas = S.areas.filter(a => a.site_id === siteId);
+  const areas = S.areas.filter(a => a.site_id === siteId && !isTotal(a));
   return [...new Set(splitLabel(label).map(n => areas.find(a => norm(a.name) === norm(n))?.id).filter(Boolean))];
 }
 function sheetToRecords(text, siteId) {
@@ -205,7 +210,7 @@ function sheetToRecords(text, siteId) {
 }
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: false, attributionControl: true, rotate: true, touchRotate: true, rotateControl: { closeOnZeroBearing: false }, bearing: 0 });
+const map = L.map('map', { zoomControl: false, attributionControl: true, rotate: true, zoomAnimation: false, markerZoomAnimation: false, touchRotate: true, rotateControl: { closeOnZeroBearing: false }, bearing: 0 });
 const SAT = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const sat = L.tileLayer(SAT, { maxZoom: 21, maxNativeZoom: 19, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' }).addTo(map);
 const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 21, maxNativeZoom: 19, attribution: '© OpenStreetMap contributors' });
@@ -213,9 +218,14 @@ L.control.layers({ Satellite: sat, 'Street map': osm, Blank: L.layerGroup() }, n
 L.control.zoom({ position: 'topright' }).addTo(map);
 L.control.scale({ imperial: false, position: 'topleft' }).addTo(map);
 map.setView([C.defaultView.lat, C.defaultView.lng], C.defaultView.zoom);
+// The total area sits in its own pane: above the basemap, below every other layer, and never catches a tap.
+map.createPane('totalPane', map.getPane('overlayPane').parentNode);  // same layer as the tiles and areas, so it rotates with them
+map.getPane('totalPane').style.zIndex = 350;
+map.getPane('totalPane').style.pointerEvents = 'none';
 map.on('zoomend', () => map.getContainer().classList.toggle('nolabels', map.getZoom() < 15));
 map.pm?.setGlobalOptions({ allowSelfIntersection: false, snappable: true, snapDistance: 15 });
 
+const totalGroup = L.featureGroup().addTo(map);
 const areaGroup = L.featureGroup().addTo(map);
 const trackGroup = L.featureGroup().addTo(map);
 const previewGroup = L.featureGroup().addTo(map);
@@ -240,9 +250,16 @@ function areaShown(a, h = hiddenLayers()) {
 }
 function renderAreas() {
   if (editing || drawing) { areasDirty = true; return; }
-  areaGroup.clearLayers(); areaLayers.clear();
+  areaGroup.clearLayers(); totalGroup.clearLayers(); areaLayers.clear();
   const h = hiddenLayers();
-  for (const a of of('areas')) {
+  const tot = totalOf();
+  if (tot && !h.has('total')) {
+    L.geoJSON(tot.geom, { pane: 'totalPane', interactive: false, style: { color: '#ffd34d', weight: 3, dashArray: '10 6', fillColor: '#ffffff', fillOpacity: 0.06 } }).eachLayer(l => {
+      totalGroup.addLayer(l);
+      areaLayers.set(tot.id, l);  // so the admin can reshape it
+    });
+  }
+  for (const a of areasOf()) {
     if (!areaShown(a, h)) continue;
     L.geoJSON(a.geom, { style: () => styleFor(a) }).eachLayer(l => {
       if (!h.has('labels')) l.bindTooltip(esc(a.name) + (a.status === 'done' ? ' ✓' : ''), { permanent: true, direction: 'center', className: 'area-label' });
@@ -280,7 +297,8 @@ function fitB(b) {
 }
 function fitSite() {
   const s = site();
-  const b = areaGroup.getBounds();
+  const b = L.latLngBounds([]);
+  [areaGroup, totalGroup].forEach(g => { const gb = g.getBounds(); if (gb.isValid()) b.extend(gb); });
   if (b.isValid()) fitB(b);
   else if (s?.center_lat != null) map.setView([s.center_lat, s.center_lng], s.zoom || 16);
 }
@@ -338,14 +356,20 @@ function recordsView() {
 }
 
 function areasView() {
-  const areas = of('areas').slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
-  const byStatus = C.statuses.map(s => ({ ...s, ha: areas.filter(a => a.status === s.key).reduce((x, a) => x + hectares(a.geom), 0) })).filter(s => s.ha > 0);
-  const total = byStatus.reduce((s, x) => s + x.ha, 0);
+  const areas = areasOf().slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+  const tot = totalOf();
+  const sumHa = areas.reduce((x, a) => x + hectares(a.geom), 0);
+  const totalHa = tot ? hectares(tot.geom) : sumHa;
+  const doneHa = areas.filter(a => a.status === 'done').reduce((x, a) => x + hectares(a.geom), 0);
+  const pct = totalHa ? Math.min(100, doneHa / totalHa * 100) : 0;
   const last = id => of('records').filter(r => r.area_ids?.includes(id)).sort((a, b) => b.work_date.localeCompare(a.work_date))[0];
   return `
-    ${total ? `<div class="bar" role="img" aria-label="Area by status">${byStatus.map(s => `<span style="width:${(s.ha / total) * 100}%;background:${s.color}" title="${esc(s.label)}"></span>`).join('')}</div>
-    <ul class="legend">${byStatus.map(s => `<li><i style="background:${s.color}"></i>${esc(s.label)} <b>${num(s.ha)} ha</b></li>`).join('')}<li class="tot">Total <b>${num(total)} ha</b></li></ul>` : ''}
-    <div class="filters"><button data-act="draw" class="ghost">${isAdmin() ? 'Draw new area' : 'Suggest new area'}</button>${isAdmin() ? '<button data-act="import-areas" class="ghost">Import KML / GPX</button>' : ''}</div>
+    <div class="progress">
+      <div class="figs"><span>${tot ? 'TOTAL AREA' : 'TOTAL AREA (areas added up)'}: <b>${num(totalHa)} ha</b></span><span>COMPLETED: <b>${num(doneHa)} ha</b> · ${Math.round(pct)}%</span></div>
+      <div class="bar" role="img" aria-label="Completed: ${Math.round(pct)} percent of the total area"><span style="width:${pct}%;background:${ST.done?.color || '#2f8f4e'}"></span></div>
+      ${isAdmin() ? (tot ? `<div class="filters"><button class="mini" data-act="edit-total" data-id="${esc(tot.id)}">Edit boundary shape</button><button class="mini" data-act="unset-total" data-id="${esc(tot.id)}">Stop using as boundary</button></div>` : '<div class="filters"><button class="ghost" data-act="draw-total">Draw the site boundary (total area)</button></div>') : ''}
+    </div>
+    <div class="filters"><button data-act="draw" class="ghost">${isAdmin() ? 'Draw new area' : 'Suggest new area'}</button>${isAdmin() ? '<button data-act="import-areas" class="ghost">Import from Avenza (KML)</button>' : ''}</div>
     ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha${hiddenLayers().has('a:' + a.id) ? ' · hidden on your map' : ''}</span><small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small></button></li>`; }).join('')}</ul>`
       : `<p class="empty">No areas drawn for this site yet.${isAdmin() ? ' Draw them, or import the KML that Avenza exports (Map > Export features).' : ''}</p>`}`;
 }
@@ -386,7 +410,7 @@ function areaView(a) {
       <button class="ghost" data-act="edit-area" data-id="${esc(a.id)}">${isAdmin() ? 'Edit details' : 'Suggest change'}</button>
       <button class="ghost" data-act="edit-shape" data-id="${esc(a.id)}">${isAdmin() ? 'Edit shape' : 'Suggest new shape'}</button>
       <button class="ghost" data-act="hide-area" data-id="${esc(a.id)}">${hiddenLayers().has('a:' + a.id) ? 'Show on my map' : 'Hide on my map'}</button>
-      ${isAdmin() ? `<button class="ghost" data-act="del-area" data-id="${esc(a.id)}">Delete area</button>` : ''}
+      ${isAdmin() ? `<button class="ghost" data-act="make-total" data-id="${esc(a.id)}">Use as site boundary (total area)</button><button class="ghost" data-act="del-area" data-id="${esc(a.id)}">Delete area</button>` : ''}
     </div>
     ${recs.length ? `<ul class="recs">${recs.map(r => `<li class="day-in">${fmtShort(r.work_date)}</li>` + recordRow(r, false)).join('')}</ul>` : '<p class="empty">Nothing logged here yet.</p>'}`;
 }
@@ -420,7 +444,7 @@ function peopleList() {
 
 async function openRecordForm(r = {}) {
   const isNew = !r.id;
-  const areas = of('areas').slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+  const areas = areasOf().slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
   const selIds = new Set(r.area_ids || []);
   const selNames = new Set([...selIds].map(id => norm(areaById(id)?.name)));
   const extra = splitLabel(r.area_label).filter(n => !selNames.has(norm(n))).join(' + ');
@@ -463,11 +487,13 @@ function colourChoices(a) {
   const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg}"></i>${esc(label)}</span></label>`;
   return opt('', 'Status colour', ST[a.status]?.color || '#888') + [...used].map(([c, who]) => opt(c, who, c)).join('') + opt('none', 'Outline only', 'transparent');
 }
-async function openAreaForm(a = {}, geom = null) {
+async function openAreaForm(a = {}, geom = null, asTotal = false) {
   const isNew = !a.id;
   const admin = isAdmin();
+  const makeTotal = admin && (a.is_total === true || asTotal || (isNew && !totalOf()));
   return modal(`<form><h2>${isNew ? 'New area' : esc(a.name)}</h2>
-    <label>Name <input name="name" required value="${esc(a.name || '')}" placeholder="e.g. pablo 4"></label>
+    <label>Name <input name="name" required value="${esc(a.name || (makeTotal && isNew ? 'Total area' : ''))}" placeholder="e.g. pablo 4"></label>
+    ${admin ? `<label class="inline"><input type="checkbox" name="is_total" ${makeTotal ? 'checked' : ''} style="width:24px;height:24px;margin:0"> This is the whole site: the total area boundary</label>` : ''}
     <label>Status <select name="status">${C.statuses.map(s => `<option value="${s.key}" ${s.key === (a.status || 'todo') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
     <fieldset><legend>Colour</legend><div class="chips">${colourChoices(a)}</div></fieldset>
     <label>Notes <textarea name="notes" rows="2">${esc(a.notes || '')}</textarea></label>
@@ -478,6 +504,9 @@ async function openAreaForm(a = {}, geom = null) {
     if (geom) proposed.geom = geom;
     if (admin) {
       const row = { ...(isNew ? { id: uuid(), site_id: S.siteId, created_at: new Date().toISOString() } : {}), ...proposed, updated_by: S.me.name, updated_at: new Date().toISOString() };
+      const wantTotal = fd.get('is_total') === 'on';
+      if (wantTotal || a.is_total) row.is_total = wantTotal;
+      if (wantTotal) for (const o of of('areas').filter(x => isTotal(x) && x.id !== (a.id || row.id))) await patch('areas', o.id, { is_total: false });
       if (isNew) await save('areas', row);
       else await patch('areas', a.id, row);
     } else {
@@ -523,19 +552,22 @@ async function removeRow(t, id) {
 
 /* ---------- drawing and shape editing ---------- */
 function flushAreas() { if (areasDirty) { areasDirty = false; } renderAreas(); }
-function startDraw() {
+let drawTotal = false;
+function startDraw(asTotal = false) {
+  drawTotal = asTotal === true;
   if (!map.pm) return toast('Drawing tools did not load');
   map.setBearing?.(0);  // draw with north up
   drawing = true;
   S.sheet = 'min'; renderTop();
-  showBar('Tap the map to place corners. Tap the first point to finish.', [['Cancel', () => { map.pm.disableDraw(); drawing = false; hideBar(); flushAreas(); }]]);
+  showBar(drawTotal ? 'Outline the whole site first: tap the corners, then tap the first point to finish. This becomes the total area.' : 'Tap the map to place corners. Tap the first point to finish.', [['Cancel', () => { map.pm.disableDraw(); drawing = false; hideBar(); flushAreas(); }]]);
   map.pm.enableDraw('Polygon', { finishOn: null, templineStyle: { color: '#ff7a1a' }, hintlineStyle: { color: '#ff7a1a', dashArray: '5 5' }, pathOptions: { color: '#ff7a1a', fillOpacity: 0.3 } });
 }
 map.on('pm:create', e => {
   const geom = e.layer.toGeoJSON().geometry;
   map.removeLayer(e.layer);
   hideBar();
-  openAreaForm({}, geom);
+  const asTotal = drawTotal; drawTotal = false;
+  openAreaForm({}, geom, asTotal);
 });
 function startShapeEdit(id) {
   const l = areaLayers.get(id);
@@ -703,9 +735,9 @@ function layersHTML() {
   const h = hiddenLayers(), admin = isAdmin();
   const hiddenTr = new Set(lsGet('cm-hidden-tracks') || []);
   const groups = new Map();
-  of('areas').forEach(a => { const g = groupOf(a); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(a); });
+  areasOf().forEach(a => { const g = groupOf(a); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(a); });
   const sorted = [...groups].sort((a, b) => a[0].localeCompare(b[0]));
-  const done = of('areas').filter(a => a.status === 'done').length, tr = of('tracks');
+  const done = areasOf().filter(a => a.status === 'done').length, tr = of('tracks'), tot = totalOf();
   const row = (key, label, sw, info, del) => `<li><label><input type="checkbox" data-layer="${esc(key)}" ${h.has(key) ? '' : 'checked'}><i style="background:${sw}"></i><b>${esc(label)}</b><span>${info}</span></label>${del && admin ? `<button type="button" class="mini" data-del-layer="${esc(key)}">Delete</button>` : ''}</li>`;
   const pickAreas = as => `<li class="sub"><details><summary>Pick individual areas</summary><ul class="layers">${as.slice().sort((x, y) => x.name.localeCompare(y.name, 'en', { numeric: true })).map(a => `<li><label><input type="checkbox" data-layer="a:${esc(a.id)}" ${h.has('a:' + a.id) ? '' : 'checked'}><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b></label></li>`).join('')}</ul></details></li>`;
   const pickTracks = tr.length ? `<li class="sub"><details><summary>Pick individual tracks</summary><ul class="layers">${tr.map(t => `<li><label><input type="checkbox" data-track="${esc(t.id)}" ${hiddenTr.has(t.id) ? '' : 'checked'}><i style="background:#00e5ff"></i><b>${esc(t.name || 'Track')}</b><span>${esc(t.person || '')}</span></label></li>`).join('')}</ul></details></li>` : '';
@@ -713,6 +745,7 @@ function layersHTML() {
     <h3>Areas by person</h3><ul class="layers">${sorted.map(([g, as]) => row('g:' + g, cap(g), swatch(as[0]), `${as.length} area${as.length === 1 ? '' : 's'} · ${num(as.reduce((s, a) => s + hectares(a.geom), 0))} ha`, true) + pickAreas(as)).join('') || '<li class="empty">No areas yet.</li>'}</ul>
     <h3>Other</h3><ul class="layers">
       ${row('done', 'Completed areas ✓', 'repeating-linear-gradient(45deg,#888 0 3px,transparent 3px 6px)', `${done}`, false)}
+      ${tot ? row('total', 'Site boundary (total area)', '#ffd34d', `${num(hectares(tot.geom))} ha`, false) : ''}
       ${row('labels', 'Area names on the map', '#ffffff', '', false)}
       ${row('tracks', 'Tracks and rides', '#00e5ff', `${tr.length}`, true)}
       ${pickTracks}
@@ -735,7 +768,7 @@ function openLayers() {
   card.addEventListener('click', async e => {
     if (e.target.closest('[data-layers-all]')) { lsSet(hiddenKey(), []); lsSet('cm-hidden-tracks', []); renderAll(); redraw(); return; }
     const k = e.target.closest('[data-del-layer]')?.dataset.delLayer; if (!k) return;
-    const items = k === 'tracks' ? of('tracks') : of('areas').filter(a => 'g:' + groupOf(a) === k);
+    const items = k === 'tracks' ? of('tracks') : areasOf().filter(a => 'g:' + groupOf(a) === k);
     const what = k === 'tracks' ? `all <b>${items.length}</b> tracks and rides` : `<b>${cap(k.slice(2))}</b>: ${items.length} area${items.length === 1 ? '' : 's'} (${items.map(a => esc(a.name)).join(', ')})`;
     $('#modal').hidden = true;
     if (!await ask(`Delete ${what} for everyone? Work records are kept, but the shapes can't be brought back except by importing them again.`, 'Delete')) return openLayers();
@@ -748,9 +781,9 @@ function openLayers() {
 /* ---------- menu ---------- */
 function quickLayers() {
   const h = hiddenLayers();
-  const groups = [...new Set(of('areas').map(groupOf))].sort();
+  const groups = [...new Set(areasOf().map(groupOf))].sort();
   const box = (key, label) => `<label class="chip"><input type="checkbox" data-layer="${esc(key)}" ${h.has(key) ? '' : 'checked'}><span>${esc(label)}</span></label>`;
-  return `<fieldset><legend>Show on my map</legend><div class="chips">${groups.map(g => box('g:' + g, cap(g))).join('')}${box('done', 'Completed')}${box('tracks', 'Tracks')}${box('labels', 'Names')}</div></fieldset>`;
+  return `<fieldset><legend>Show on my map</legend><div class="chips">${groups.map(g => box('g:' + g, cap(g))).join('')}${box('done', 'Completed')}${box('tracks', 'Tracks')}${totalOf() ? box('total', 'Boundary') : ''}${box('labels', 'Names')}</div></fieldset>`;
 }
 async function openMenu() {
   const sites = S.sites.slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -798,6 +831,7 @@ function newSite() {
     const s = { id: uuid(), name: String(fd.get('name')).trim(), center_lat: c.lat, center_lng: c.lng, zoom: map.getZoom() };
     await save('sites', s);
     setSite(s.id);
+    if (isAdmin()) setTimeout(() => startDraw(true), 100);  // every site starts with its total area
   });
 }
 function renameMe() {
@@ -819,7 +853,9 @@ function areaRows(polys, siteId) {
     const paren = name.match(/\s*\((.*?)\)?\s*$/);
     if (paren) { notes = paren[1].trim(); name = name.slice(0, paren.index); }
     if (/\bcomplete[d]?\b/i.test(name)) { status = 'done'; name = name.replace(/\s*\bcomplete[d]?\b\s*/i, ' '); }
-    return { id: uuid(), site_id: siteId, name: name.replace(/\s+/g, ' ').trim(), status, color: p.color || null, notes, geom: p.geom, updated_by: S.me.name, updated_at: new Date().toISOString() };
+    name = name.replace(/\s+/g, ' ').trim();
+    const boundary = /^(site )?(total( area)?|boundary)$/i.test(name) && !S.areas.some(a => a.site_id === siteId && isTotal(a));
+    return { id: uuid(), site_id: siteId, name, status, color: p.color || null, notes, geom: p.geom, updated_by: S.me.name, updated_at: new Date().toISOString(), ...(boundary ? { is_total: true } : {}) };
   });
 }
 async function importAreas(file) {
@@ -885,6 +921,15 @@ const ACTIONS = {
   'rec-track': () => toggleRecord(),
   'track-zoom': id => { const t = S.tracks.find(x => x.id === id); if (t) { S.sheet = 'min'; renderTop(); fitB(L.geoJSON(t.geom).getBounds()); } },
   'track-del': async id => { if (await ask('Delete this track?', 'Delete')) removeRow('tracks', id); },
+  'draw-total': () => startDraw(true),
+  'make-total': async id => {
+    S.sel = null;
+    for (const o of of('areas').filter(x => isTotal(x) && x.id !== id)) await patch('areas', o.id, { is_total: false });
+    await patch('areas', id, { is_total: true, updated_by: S.me.name, updated_at: new Date().toISOString() });
+    toast('Now the site boundary (total area)');
+  },
+  'unset-total': async id => { if (await ask('Stop using this as the site boundary? It becomes a normal area.', 'Yes')) await patch('areas', id, { is_total: false }); },
+  'edit-total': id => startShapeEdit(id),
   'hide-area': id => {
     const h = hiddenLayers(), k = 'a:' + id;
     if (h.has(k)) h.delete(k); else { h.add(k); S.sel = null; }
@@ -1005,6 +1050,7 @@ async function boot() {
       const g = parseGeo(await (await fetch('samples/dalarwen.kml')).text());
       if (!S.areas.some(a => a.site_id === dal.id)) {
         const areas = areaRows(g.polygons, dal.id);
+        areas.forEach(a => { if (norm(a.name) === 'area2') { a.is_total = true; a.name = 'Total area'; a.color = null; a.status = 'todo'; } });  // Area 2 = the whole site, 4.63 ha
         const tracks = g.lines.map(l => ({ id: uuid(), site_id: dal.id, name: l.name || 'Track', person: '', track_date: l.date || null, geom: l.geom, created_by: S.me.id }));
         areas.forEach(r => upsertLocal('areas', r)); tracks.forEach(r => upsertLocal('tracks', r));
         await store.insert('areas', areas); await store.insert('tracks', tracks);

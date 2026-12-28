@@ -8,7 +8,9 @@ const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catc
 export const TABLES = ['sites', 'members', 'areas', 'records', 'tracks', 'edit_requests'];
 export const pk = t => (t === 'members' ? 'user_id' : 'id');
 
-const isNetErr = e => !navigator.onLine || /fetch|network|load failed|timed? ?out/i.test(e?.message || String(e));
+const isNetErr = e => !navigator.onLine || e?.name === 'AuthRetryableFetchError' || /fetch|network|load failed|timed? ?out/i.test(e?.message || String(e));
+// Give up waiting after ms, so a weak signal falls back to what's saved on the phone.
+const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('network timed out')), ms))]);
 
 function emitter() {
   const fns = new Set();
@@ -43,9 +45,18 @@ async function supabaseStore(cfg) {
   const save = () => put('cm-outbox', outbox);
   const report = () => status.emit(!navigator.onLine ? 'offline' : outbox.length ? 'queued:' + outbox.length : live ? 'live' : 'connecting');
 
+  // The login token lasts about an hour and needs signal to renew. Throws a network error if it can't.
+  async function session() {
+    const { data, error } = await within(sb.auth.getSession(), 8000);
+    if (error) throw error;
+    return data.session;
+  }
+
   async function exec(op) {
+    // Never send a change while signed out: the server would refuse it and it would be lost.
+    if (!navigator.onLine || !await session()) throw new Error('network: not signed in yet');
     const q = sb.from(op.t);
-    const r = op.k === 'insert' ? await q.insert(op.rows)
+    const r = op.k === 'insert' ? await q.insert(op.rows, { defaultToNull: false })
       : op.k === 'update' ? await q.update(op.patch).eq(pk(op.t), op.id)
       : await q.delete().eq(pk(op.t), op.id);
     if (r.error) throw r.error;
@@ -78,10 +89,16 @@ async function supabaseStore(cfg) {
   }
 
   async function me() {
-    const { data: { session } } = await sb.auth.getSession();
-    if (!session) return null;
-    const { data, error } = await sb.from('members').select('*').eq('user_id', session.user.id).maybeSingle();
-    if (error) return isNetErr(error) ? get('cm-me') : null;
+    const cached = get('cm-me');
+    if (cached && !navigator.onLine) return cached;
+    let data;
+    try {
+      const s = await session();
+      if (!s) return null;
+      const r = await within(sb.from('members').select('*').eq('user_id', s.user.id).maybeSingle(), 15000);
+      if (r.error) throw r.error;
+      data = r.data;
+    } catch (e) { return isNetErr(e) ? cached : null; }
     if (!data) return null;
     const m = { id: data.user_id, name: data.name, role: data.role };
     put('cm-me', m);
@@ -113,6 +130,8 @@ async function supabaseStore(cfg) {
     async list(t) {
       let rows;
       try {
+        if (!navigator.onLine) throw new Error('offline');
+        await session();
         rows = [];
         for (let from = 0; ; from += 1000) {
           const { data, error } = await sb.from(t).select('*').range(from, from + 999);

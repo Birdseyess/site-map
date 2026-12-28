@@ -2,8 +2,8 @@
 window.APP_CONFIG = {
   // Leave both blank to run in demo mode (data stays in that one browser).
   // Fill them in from Supabase > Project Settings > API to make it live and shared.
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://fbcloqdsbxahkkrzshzy.supabase.co',
+  supabaseAnonKey: 'sb_publishable_U350AvczaCGumqWrw6dYLw_AnRugf6R',
 
   appName: 'Site map',
 

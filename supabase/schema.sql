@@ -26,11 +26,14 @@ create table public.areas (
   status text,
   color text,                        -- own fill colour, e.g. per person; null = use status colour; 'none' = outline only
   notes text,
+  is_total boolean not null default false,   -- true = the whole-site boundary ("total area"); one per site
   geom jsonb not null,               -- GeoJSON Polygon / MultiPolygon
   updated_by text,
   updated_at timestamptz not null default now(),
   created_at timestamptz not null default now()
 );
+
+create unique index areas_one_total_per_site on public.areas (site_id) where is_total;
 
 create table public.records (
   id uuid primary key default gen_random_uuid(),
@@ -73,7 +76,11 @@ create table public.edit_requests (
 );
 
 -- Join codes. No policies, so nobody can read this table from the app.
-create table public.app_secrets (key text primary key, value text not null);
+-- The check stops the script if the example codes at the bottom haven't been changed.
+create table public.app_secrets (
+  key text primary key,
+  value text not null constraint change_the_example_codes check (value not like 'change-me%' and value = trim(value) and length(value) >= 6)
+);
 
 -- ---------- helper functions ----------
 create function public.is_member() returns boolean
@@ -106,6 +113,15 @@ begin
 end $$;
 revoke execute on function public.join_crew(text, text) from public, anon;
 grant execute on function public.join_crew(text, text) to authenticated;
+
+-- ---------- app access ----------
+-- New Supabase projects give the app no access to tables unless it is granted here.
+-- The row level security rules below still decide who can see and change what.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on
+  public.sites, public.members, public.areas, public.records, public.tracks, public.edit_requests
+  to authenticated;
+revoke all on public.app_secrets from anon, authenticated;
 
 -- ---------- row level security ----------
 alter table public.sites enable row level security;
@@ -148,6 +164,7 @@ create policy "admin delete requests" on public.edit_requests for delete to auth
 alter publication supabase_realtime add table public.sites, public.members, public.areas, public.records, public.tracks, public.edit_requests;
 
 -- ---------- starting data: CHANGE THESE TWO CODES ----------
+-- At least 6 characters each, and different from each other. Make the admin code long and hard to guess.
 insert into public.app_secrets (key, value) values
   ('crew_code',  'change-me-crew-code'),
   ('admin_code', 'change-me-admin-code');
