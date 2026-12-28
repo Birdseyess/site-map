@@ -2,6 +2,7 @@ import { createStore, TABLES, pk } from './store.js';
 
 {
 const C = window.APP_CONFIG;
+const LW = { area: 3, selected: 5, boundary: 3, track: 5, ...C.lineWidths };  // line widths, set in config.js
 const ST = Object.fromEntries(C.statuses.map(s => [s.key, s]));
 const S = {
   sites: [], members: [], areas: [], records: [], tracks: [], edit_requests: [],
@@ -150,7 +151,7 @@ function pickFile(accept) {
   });
 }
 
-/* ---------- sheet (CSV) import, matching Charlie's layout ---------- */
+/* ---------- sheet (CSV) import, matching the crew spreadsheet's layout ---------- */
 function parseCSV(text) {
   const rows = []; let row = [], cell = '', q = false;
   for (let i = 0; i < text.length; i++) {
@@ -166,7 +167,7 @@ function parseCSV(text) {
 }
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
 function splitLabel(label) {
-  // "lee 3 + 4" -> ["lee 3", "lee 4"]; "bird 1 + pablo 1" -> two names
+  // "north 3 + 4" -> ["north 3", "north 4"]; "north 1 + east 1" -> two names
   const parts = String(label || '').split(/\s*(?:\+|,|&|\band\b)\s*/i).map(s => s.trim()).filter(Boolean);
   let prefix = '';
   return parts.map(p => {
@@ -238,9 +239,9 @@ const swatch = a => (a.color === 'none' ? 'transparent' : fillOf(a));
 function styleFor(a) {
   const sel = a.id === S.sel;
   const none = a.color === 'none';
-  return { color: sel ? '#ffffff' : '#ff7a1a', weight: sel ? 5 : 3, fillColor: fillOf(a), fillOpacity: none ? 0 : sel ? 0.6 : a.status === 'done' && a.color ? 0.3 : 0.45, dashArray: none ? '8 6' : null };
+  return { color: sel ? '#ffffff' : '#ff7a1a', weight: sel ? LW.selected : LW.area, fillColor: fillOf(a), fillOpacity: none ? 0 : sel ? 0.6 : a.status === 'done' && a.color ? 0.3 : 0.45, dashArray: none ? '8 6' : null };
 }
-// Layers: areas grouped by the name before the number ("Nigel 2" -> Nigel), like Avenza's per-person colours.
+// Layers: areas grouped by the name before the number ("North 2" -> North), like Avenza's per-person colours.
 // What's hidden is kept per phone, per site.
 const groupOf = a => (a.name.replace(/\s*\d+.*$/, '').trim() || 'Other').toLowerCase();
 const hiddenKey = () => 'cm-hidden-layers-' + S.siteId;
@@ -254,7 +255,7 @@ function renderAreas() {
   const h = hiddenLayers();
   const tot = totalOf();
   if (tot && !h.has('total')) {
-    L.geoJSON(tot.geom, { pane: 'totalPane', interactive: false, style: { color: '#ffd34d', weight: 3, dashArray: '10 6', fillColor: '#ffffff', fillOpacity: 0.06 } }).eachLayer(l => {
+    L.geoJSON(tot.geom, { pane: 'totalPane', interactive: false, style: { color: '#ffd34d', weight: LW.boundary, dashArray: '10 6', fillColor: '#ffffff', fillOpacity: 0.06 } }).eachLayer(l => {
       totalGroup.addLayer(l);
       areaLayers.set(tot.id, l);  // so the admin can reshape it
     });
@@ -276,7 +277,7 @@ function renderTracks() {
   const hidden = new Set(lsGet('cm-hidden-tracks') || []);
   of('tracks').forEach((t, i) => {
     if (hidden.has(t.id)) return;
-    L.geoJSON(t.geom, { style: { color: TRACK_COLORS[i % TRACK_COLORS.length], weight: 5, dashArray: '6 5' } })
+    L.geoJSON(t.geom, { style: { color: TRACK_COLORS[i % TRACK_COLORS.length], weight: LW.track, dashArray: '6 5' } })
       .bindPopup(`<b>${esc(t.name || 'Track')}</b><br>${esc(t.person || '')}${t.track_date ? ' · ' + fmtShort(t.track_date) : ''} · ${num(lineKm(t.geom))} km<br><button class="mini" data-act="track-hide" data-id="${esc(t.id)}">Hide</button>${canEdit(t) ? ` <button class="mini" data-act="track-del" data-id="${esc(t.id)}">Delete</button>` : ''}`)
       .addTo(trackGroup);
   });
@@ -317,9 +318,11 @@ function renderSheet() {
   if (S.sel && areaById(S.sel)) { b.innerHTML = areaView(areaById(S.sel)); return; }
   S.sel = null;
   const pend = of('edit_requests').filter(r => r.status === 'pending').length;
-  const tabs = [['records', 'Records'], ['areas', 'Areas'], ['tracks', 'Tracks'], ['requests', 'Requests' + (pend ? ` <b class="badge">${pend}</b>` : '')]];
-  b.innerHTML = `<nav class="tabs">${tabs.map(([k, l]) => `<button data-act="tab" data-id="${k}" class="${S.tab === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
-    <div class="tabbody">${{ records: recordsView, areas: areasView, tracks: tracksView, requests: requestsView }[S.tab]()}</div>`;
+  // Work records and hours are for admins only.
+  const tab = S.tab === 'records' && !isAdmin() ? 'areas' : S.tab;
+  const tabs = [...(isAdmin() ? [['records', 'Records']] : []), ['areas', 'Areas'], ['tracks', 'Tracks'], ['requests', 'Requests' + (pend ? ` <b class="badge">${pend}</b>` : '')]];
+  b.innerHTML = `<nav class="tabs">${tabs.map(([k, l]) => `<button data-act="tab" data-id="${k}" class="${tab === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
+    <div class="tabbody">${{ records: recordsView, areas: areasView, tracks: tracksView, requests: requestsView }[tab]()}</div>`;
 }
 
 function recordRow(r, showArea = true) {
@@ -347,12 +350,13 @@ function recordsView() {
   return `
     <div class="stats"><div><strong>${num(wkHours)}</strong><span>hours this week</span></div><div><strong>${new Set(thisWeek.map(r => r.person)).size}</strong><span>people this week</span></div><div><strong>${of('records').length}</strong><span>records in total</span></div></div>
     <div class="filters">
+      <button data-act="add-record" class="primary">+ Record</button>
       <select id="fPerson" aria-label="Filter by person"><option value="">Everyone</option>${people.map(p => `<option ${p === S.person ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>
       <input id="fQ" type="search" placeholder="Search area, tool, note" value="${esc(S.q)}" aria-label="Search records">
       <button data-act="export-csv" class="ghost">Export CSV</button>
     </div>
     ${byDate.size ? [...byDate].map(([d, rs]) => `<h3 class="day">${fmtDate(d)} <small>${num(rs.reduce((s, r) => s + (+r.hours || 0), 0))} h</small></h3><ul class="recs">${rs.map(r => recordRow(r)).join('')}</ul>`).join('')
-      : `<p class="empty">No records yet. Tap <b>+ Record</b> to log today's work, or tap an area on the map.</p>`}`;
+      : `<p class="empty">No records yet. Tap <b>+ Record</b> to log work, or tap an area on the map.</p>`}`;
 }
 
 function areasView() {
@@ -370,7 +374,7 @@ function areasView() {
       ${isAdmin() ? (tot ? `<div class="filters"><button class="mini" data-act="edit-total" data-id="${esc(tot.id)}">Edit boundary shape</button><button class="mini" data-act="unset-total" data-id="${esc(tot.id)}">Stop using as boundary</button></div>` : '<div class="filters"><button class="ghost" data-act="draw-total">Draw the site boundary (total area)</button></div>') : ''}
     </div>
     <div class="filters"><button data-act="draw" class="ghost">${isAdmin() ? 'Draw new area' : 'Suggest new area'}</button>${isAdmin() ? '<button data-act="import-areas" class="ghost">Import from Avenza (KML)</button>' : ''}</div>
-    ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha${hiddenLayers().has('a:' + a.id) ? ' · hidden on your map' : ''}</span><small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small></button></li>`; }).join('')}</ul>`
+    ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha${hiddenLayers().has('a:' + a.id) ? ' · hidden on your map' : ''}</span>${isAdmin() ? `<small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small>` : ''}</button></li>`; }).join('')}</ul>`
       : `<p class="empty">No areas drawn for this site yet.${isAdmin() ? ' Draw them, or import the KML that Avenza exports (Map > Export features).' : ''}</p>`}`;
 }
 
@@ -402,17 +406,17 @@ function areaView(a) {
   const hrs = recs.reduce((s, r) => s + (+r.hours || 0), 0);
   const st = ST[a.status];
   return `<div class="areahead"><i style="background:${swatch(a)}"></i><h2>${esc(a.name)}</h2><button class="x" data-act="close-area" aria-label="Close">×</button></div>
-    <p class="meta">${esc(st?.label || 'No status')} · ${num(hectares(a.geom))} ha · ${recs.length} record${recs.length === 1 ? '' : 's'}, ${num(hrs)} h${recs[0] ? ` · last worked ${fmtShort(recs[0].work_date)}` : ''}</p>
+    <p class="meta">${esc(st?.label || 'No status')} · ${num(hectares(a.geom))} ha${isAdmin() ? ` · ${recs.length} record${recs.length === 1 ? '' : 's'}, ${num(hrs)} h${recs[0] ? ` · last worked ${fmtShort(recs[0].work_date)}` : ''}` : ''}</p>
     ${isAdmin() ? `<label class="inline">Status <select data-act="set-status" data-id="${esc(a.id)}">${C.statuses.map(s => `<option value="${s.key}" ${s.key === a.status ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>` : ''}
     ${a.notes ? `<p class="rec-note">${esc(a.notes)}</p>` : ''}
     <div class="filters">
-      <button class="primary" data-act="add-record">+ Record here</button>
+      ${isAdmin() ? '<button class="primary" data-act="add-record">+ Record here</button>' : ''}
       <button class="ghost" data-act="edit-area" data-id="${esc(a.id)}">${isAdmin() ? 'Edit details' : 'Suggest change'}</button>
       <button class="ghost" data-act="edit-shape" data-id="${esc(a.id)}">${isAdmin() ? 'Edit shape' : 'Suggest new shape'}</button>
       <button class="ghost" data-act="hide-area" data-id="${esc(a.id)}">${hiddenLayers().has('a:' + a.id) ? 'Show on my map' : 'Hide on my map'}</button>
       ${isAdmin() ? `<button class="ghost" data-act="make-total" data-id="${esc(a.id)}">Use as site boundary (total area)</button><button class="ghost" data-act="del-area" data-id="${esc(a.id)}">Delete area</button>` : ''}
     </div>
-    ${recs.length ? `<ul class="recs">${recs.map(r => `<li class="day-in">${fmtShort(r.work_date)}</li>` + recordRow(r, false)).join('')}</ul>` : '<p class="empty">Nothing logged here yet.</p>'}`;
+    ${!isAdmin() ? '' : recs.length ? `<ul class="recs">${recs.map(r => `<li class="day-in">${fmtShort(r.work_date)}</li>` + recordRow(r, false)).join('')}</ul>` : '<p class="empty">Nothing logged here yet.</p>'}`;
 }
 
 /* ---------- modal + forms ---------- */
@@ -443,6 +447,7 @@ function peopleList() {
 }
 
 async function openRecordForm(r = {}) {
+  if (!isAdmin()) return;
   const isNew = !r.id;
   const areas = areasOf().slice().sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
   const selIds = new Set(r.area_ids || []);
@@ -492,12 +497,12 @@ async function openAreaForm(a = {}, geom = null, asTotal = false) {
   const admin = isAdmin();
   const makeTotal = admin && (a.is_total === true || asTotal || (isNew && !totalOf()));
   return modal(`<form><h2>${isNew ? 'New area' : esc(a.name)}</h2>
-    <label>Name <input name="name" required value="${esc(a.name || (makeTotal && isNew ? 'Total area' : ''))}" placeholder="e.g. pablo 4"></label>
+    <label>Name <input name="name" required value="${esc(a.name || (makeTotal && isNew ? 'Total area' : ''))}"></label>
     ${admin ? `<label class="inline"><input type="checkbox" name="is_total" ${makeTotal ? 'checked' : ''} style="width:24px;height:24px;margin:0"> This is the whole site: the total area boundary</label>` : ''}
     <label>Status <select name="status">${C.statuses.map(s => `<option value="${s.key}" ${s.key === (a.status || 'todo') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
     <fieldset><legend>Colour</legend><div class="chips">${colourChoices(a)}</div></fieldset>
     <label>Notes <textarea name="notes" rows="2">${esc(a.notes || '')}</textarea></label>
-    ${admin ? '' : '<label>Why the change? <input name="note" placeholder="Message for Charlie"></label>'}
+    ${admin ? '' : '<label>Why the change? <input name="note"></label>'}
     <div class="actions">${!isNew && admin ? '<button type="button" class="danger" id="delArea">Delete area</button>' : ''}<button type="button" data-close>Cancel</button><button class="primary">${admin ? 'Save' : 'Send request'}</button></div></form>`,
   async fd => {
     const proposed = { name: String(fd.get('name')).trim(), status: fd.get('status'), color: fd.get('color') || null, notes: String(fd.get('notes') || '').trim() };
@@ -796,9 +801,9 @@ async function openMenu() {
     <button type="button" class="ghost" data-m="layers">Layers: show, hide or delete</button>
     <button type="button" class="ghost" data-m="offline">Save this view for offline</button>
     ${admin ? '<button type="button" class="ghost" data-m="import-areas">Import areas from Avenza (KML / KMZ / GPX)</button>' : ''}
-    <h3>Records</h3>
-    ${admin ? '<button type="button" class="ghost" data-m="import-sheet">Import old records from the spreadsheet (CSV)</button>' : ''}
-    <button type="button" class="ghost" data-m="export">Export records (CSV)</button>
+    ${admin ? `<h3>Records</h3>
+    <button type="button" class="ghost" data-m="import-sheet">Import old records from the spreadsheet (CSV)</button>
+    <button type="button" class="ghost" data-m="export">Export records (CSV)</button>` : ''}
     <h3>Crew</h3>
     <ul class="crew">${S.members.slice().sort((a, b) => a.name.localeCompare(b.name)).map(m => `<li>${esc(m.name)} <span>${m.role}</span>${admin && m.user_id !== S.me.id ? `<button type="button" class="mini" data-role="${esc(m.user_id)}">${m.role === 'admin' ? 'Make crew' : 'Make admin'}</button>` : ''}</li>`).join('')}</ul>
     <button type="button" class="ghost" data-m="rename">Change my name (${esc(S.me.name)})</button>
@@ -845,7 +850,7 @@ async function signOut() {
   if (!await ask(store.demo ? 'Clear all demo data and start again?' : 'Sign out on this phone? You will need the crew code to get back in.', store.demo ? 'Reset' : 'Sign out')) return;
   await store.signOut(); localStorage.removeItem('cm-demo-seeded'); location.reload();
 }
-// Avenza names like "Nigel 2  complete (0.01 area at top still left" -> name, status, note
+// Avenza names like "North 2  complete (0.01 area at top still left" -> name, status, note
 function areaRows(polys, siteId) {
   const n0 = S.areas.filter(a => a.site_id === siteId).length;
   return polys.map((p, i) => {
@@ -865,7 +870,7 @@ async function importAreas(file) {
     const g = await readGeoFile(f);
     if (!g.polygons.length && !g.lines.length) return toast('No shapes found in that file');
     const existing = new Set(of('areas').map(a => norm(a.name)));
-    const cleaned = areaRows(g.polygons, S.siteId);  // "Jac 1 complete" -> "Jac 1", so re-imports match
+    const cleaned = areaRows(g.polygons, S.siteId);  // "North 1 complete" -> "North 1", so re-imports match
     const freshRows = cleaned.filter((r, i) => !g.polygons[i].name || !existing.has(norm(r.name)));
     const fresh = freshRows;
     const ok = await ask(`Found <b>${g.polygons.length}</b> area${g.polygons.length === 1 ? '' : 's'}${g.polygons.length - fresh.length ? ` (${g.polygons.length - fresh.length} already on the map, skipped)` : ''} and <b>${g.lines.length}</b> line${g.lines.length === 1 ? '' : 's'}/track${g.lines.length === 1 ? '' : 's'} in ${esc(f.name)}. Add them to <b>${esc(site().name)}</b>?${g.points.length ? `<br><small>${g.points.length} pin${g.points.length === 1 ? '' : 's'} will be left out: pins aren't supported yet.</small>` : ''}`, 'Import');
@@ -968,7 +973,6 @@ document.addEventListener('input', e => {
 $('#handle').addEventListener('click', () => { S.sheet = { min: 'half', half: 'full', full: 'min' }[S.sheet]; renderTop(); });
 $('#siteBtn').addEventListener('click', openMenu);
 $('#menuBtn').addEventListener('click', openMenu);
-$('#addRec').addEventListener('click', () => openRecordForm({ area_ids: S.sel ? [S.sel] : [] }));
 $('#locBtn').addEventListener('click', toggleLocate);
 $('#trkBtn').addEventListener('click', toggleRecord);
 $('#drawBtn').addEventListener('click', startDraw);
@@ -1025,7 +1029,7 @@ function join() {
         if (!me) throw new Error('Could not join');
         j.hidden = true; ok(me);
       } catch (err) {
-        $('#joinErr').textContent = /code/i.test(err.message) ? 'That crew code is not right. Check with Charlie.' : err.message;
+        $('#joinErr').textContent = /code/i.test(err.message) ? 'That code is not right. Capitals and spaces count.' : err.message;
       } finally { btn.disabled = false; }
     };
   });
@@ -1042,7 +1046,7 @@ async function boot() {
   store.subscribe(onChange);
   await reload();
   
-  // Demo: Charlie's real Dalarwen map from his Avenza export (also for people who opened the earlier demo).
+  // Demo: the Dalarwen map from an Avenza export (also for people who opened the earlier demo).
   const dal = S.sites.find(s => norm(s.name) === 'dalarwen');
   if (store.demo && !lsGet('cm-demo-kml') && dal) {
     lsSet('cm-demo-kml', true);

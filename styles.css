@@ -84,7 +84,8 @@ main { position: relative; flex: 1; }
 @media (min-width: 900px) {
   #sheet, #sheet.min, #sheet.half, #sheet.full { top: 0; right: auto; width: 400px; height: auto; border-radius: 0; }
   #sheet.min #sheetBody { display: block; }
-  #handle { visibility: hidden; }
+  .sheethead { display: none; }
+  #sheetBody { padding-top: 12px; }
   #map { left: 400px; }
   #editBar { left: 410px; }
 }

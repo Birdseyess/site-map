@@ -1,11 +1,11 @@
 # Site map
 
-A phone-friendly web app that puts the work areas and the daily record sheet together on one live map.
+A phone-friendly web app that puts the work areas and the daily record sheet together on one live map. Crew see the map; only admins see and enter work records and hours.
 
 - **Map**: satellite imagery with each area drawn in its status colour, showing its size in hectares.
-- **Records**: tap an area, then **+ Record here**. Enter date, who, hours, tools and comments. This replaces the spreadsheet; **Export CSV** gets it back out.
+- **Records (admins only)**: tap an area, then **+ Record here**. Enter date, who, hours, tools and comments. This replaces the spreadsheet; **Export CSV** gets it back out.
 - **Live**: when anyone saves, everyone else sees it straight away. No re-sharing like Avenza.
-- **Editing areas**: admins (Charlie) draw and reshape areas directly. Crew can **suggest** a new area or shape; it goes to the **Requests** tab for an admin to approve.
+- **Editing areas**: admins draw and reshape areas directly. Crew can **suggest** a new area or shape; it goes to the **Requests** tab for an admin to approve.
 - **GPS**: the locate button shows where you are. **Track** records a walk. You can also upload a GPX/KML from a GPS unit or another app, either in the Tracks tab or attached to a record.
 - **No signal**: records save on the phone and upload when there's signal again (the top bar shows "2 to upload"). Map imagery you've viewed is kept, and **Menu → Save this view for offline** downloads the whole site beforehand.
 - **Total area**: every site has one whole-site boundary (a dashed outline under the other areas that can't be tapped). The **Areas** tab shows TOTAL AREA and COMPLETED (the hectares marked complete, as a share of the total).
@@ -26,7 +26,7 @@ Open http://localhost:8765.
 ### 1. Database: Supabase (free tier)
 1. Create an account and a new project at https://supabase.com. Pick the London region.
 2. **Authentication → Sign In / Providers**: turn on **Allow anonymous sign-ins**. Crew don't need email accounts: they join with their name and a crew code.
-3. **SQL Editor → New query**: paste all of `supabase/schema.sql`. **First change the two codes at the bottom** (`crew_code` for the crew, `admin_code` for Charlie only; at least 6 characters each), then press **Run**. The script stops if the example codes are still there. Never put the real codes in this repo: it's public.
+3. **SQL Editor → New query**: paste all of `supabase/schema.sql`. **First change the two codes at the bottom** (`crew_code` for the crew, `admin_code` for admins only; at least 6 characters each), then press **Run**. The script stops if the example codes are still there. Never put the real codes in this repo: it's public.
 4. **Project Settings → API Keys**: copy the **publishable key** (`sb_publishable_…`) and the **Project URL** into `config.js` (the key goes in `supabaseAnonKey`). Never use the secret key (`sb_secret_…`).
 
 ### 2. Hosting (it needs https for GPS to work)
@@ -34,17 +34,17 @@ The site is on **GitHub Pages**: https://birdseyess.github.io/site-map/, served 
 
 ### 3. Getting the crew on
 - Send the link and the crew code. Each person opens it, enters their name and the code, then uses **Add to Home Screen** so it opens like an app.
-- Charlie joins with the **admin code**. Admins can make others admin from **Menu → Crew**.
+- Admins join with the **admin code**. Admins can make others admin from **Menu → Crew**.
 - To change a code later, run this in the Supabase SQL Editor:
   `update app_secrets set value = 'new-code' where key = 'crew_code';`
 
 ### 4. Bringing in the existing data
 - **Areas from Avenza**: in Avenza, export the map's features as **KML** (or KMZ/GPX), get the file onto the phone or laptop, then **Menu → Import areas from Avenza**. Placemark names become area names. For Dalarwen, import `samples/dalarwen.kml`, then open **Area 2** and tap **Use as site boundary (total area)**.
 - **Old records**: in Excel, save each tab (e.g. *dalarwen*) as **CSV**, switch the app to that site, then **Menu → Import old records from the spreadsheet**. It understands the current layout: month rows, day rows like "thursday 19th", then rows of name / area / hours / tool / comments. Duplicates are skipped. The sheet has no year, so the most recent past year is assumed.
-- Record areas are linked to map areas by name ("lee 3 + 4" → *lee 3* and *lee 4*), so name the areas the same way the sheet does.
+- Record areas are linked to map areas by name ("north 3 + 4" → *north 3* and *north 4*), so name the areas the same way the sheet does.
 
 ## Customising
-`config.js` sets the status names and colours (change them to whatever Charlie's colours actually mean), the tool suggestions, default hours and the starting map position.
+`config.js` sets the status names and colours (change them to suit your own system), the thickness of the map lines (`lineWidths`), the tool suggestions, default hours and the starting map position.
 
 ## Limits worth knowing
 - Phones stop GPS when the screen locks. The Track button keeps the screen awake where the phone allows it, but for long tracks a dedicated GPS app recording a GPX, uploaded afterwards, is more reliable.

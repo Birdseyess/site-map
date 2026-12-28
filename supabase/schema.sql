@@ -143,12 +143,10 @@ create policy "crew read members" on public.members for select to authenticated 
 create policy "admin update members" on public.members for update to authenticated using (is_admin() or user_id = auth.uid()) with check (is_admin() or (user_id = auth.uid() and role = 'crew'));
 create policy "admin delete members" on public.members for delete to authenticated using (is_admin());
 
--- Records and tracks: crew add their own and fix their own; admins fix anything.
-create policy "crew read records" on public.records for select to authenticated using (is_member());
-create policy "crew add records" on public.records for insert to authenticated with check (is_member() and created_by = auth.uid());
-create policy "own or admin edit records" on public.records for update to authenticated using (created_by = auth.uid() or is_admin()) with check (is_member());
-create policy "own or admin delete records" on public.records for delete to authenticated using (created_by = auth.uid() or is_admin());
+-- Work records and hours: admins only. Crew can't see, add or change them.
+create policy "admin manage records" on public.records for all to authenticated using (is_admin()) with check (is_admin());
 
+-- Tracks: crew add their own and fix their own; admins fix anything.
 create policy "crew read tracks" on public.tracks for select to authenticated using (is_member());
 create policy "crew add tracks" on public.tracks for insert to authenticated with check (is_member() and created_by = auth.uid());
 create policy "own or admin edit tracks" on public.tracks for update to authenticated using (created_by = auth.uid() or is_admin()) with check (is_member());
