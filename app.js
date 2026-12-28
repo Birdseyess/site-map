@@ -389,7 +389,7 @@ function areasView() {
       <div class="bar" role="img" aria-label="Completed: ${Math.round(pct)} percent of the total area"><span style="width:${pct}%;background:${ST.done?.color || '#2f8f4e'}"></span></div>
       ${isAdmin() ? (tot ? `<div class="filters"><button class="mini" data-act="edit-total" data-id="${esc(tot.id)}">Edit boundary shape</button><button class="mini" data-act="unset-total" data-id="${esc(tot.id)}">Stop using as boundary</button></div>` : '<div class="filters"><button class="ghost" data-act="draw-total">Draw the site boundary (total area)</button></div>') : ''}
     </div>
-    <div class="filters"><button data-act="draw" class="ghost">${isAdmin() ? 'Draw new area' : 'Suggest new area'}</button>${isAdmin() ? '<button data-act="import-areas" class="ghost">Import from Avenza (KML)</button>' : ''}</div>
+    ${isAdmin() ? '<div class="filters"><button data-act="draw" class="ghost">Draw new area</button><button data-act="import-areas" class="ghost">Import from Avenza (KML)</button></div>' : ''}
     ${areas.length ? `<ul class="arealist">${areas.map(a => { const l = last(a.id); return `<li><button data-act="sel-area" data-id="${esc(a.id)}"><i style="background:${swatch(a)}"></i><b>${esc(a.name)}</b><span>${esc(ST[a.status]?.label || '')} · ${num(hectares(a.geom))} ha${hiddenLayers().has('a:' + a.id) ? ' · hidden on your map' : ''}</span>${isAdmin() ? `<small>${l ? 'last ' + fmtShort(l.work_date) + ', ' + esc(l.person) : 'not worked yet'}</small>` : ''}</button></li>`; }).join('')}</ul>`
       : `<p class="empty">No areas drawn for this site yet.${isAdmin() ? ' Draw them, or import the KML that Avenza exports (Map > Export features).' : ''}</p>`}`;
 }
@@ -536,7 +536,6 @@ async function openAreaForm(a = {}, geom = null, asTotal = false) {
     <label>Status <select name="status">${C.statuses.map(s => `<option value="${s.key}" ${s.key === (a.status || 'todo') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
     <fieldset><legend>Colour</legend>${colourChoices(a)}</fieldset>
     <label>Notes <textarea name="notes" rows="2">${esc(a.notes || '')}</textarea></label>
-    ${admin ? '' : '<label>Why the change? <input name="note"></label>'}
     <div class="actions">${!isNew && admin ? '<button type="button" class="danger" id="delArea">Delete area</button>' : ''}<button type="button" data-close>Cancel</button><button class="primary">${admin ? 'Save' : 'Send request'}</button></div></form>`,
   async fd => {
     const proposed = { name: String(fd.get('name')).trim(), status: fd.get('status'), color: fd.get('color') || null, notes: String(fd.get('notes') || '').trim() };
