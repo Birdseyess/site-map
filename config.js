@@ -19,6 +19,30 @@ window.APP_CONFIG = {
     { key: 'hold',     label: 'On hold / no-go', color: '#1c1c1c' },
   ],
 
+  // Colours to choose from when giving someone their own. Ones too close to a colour already
+  // used on the site are left out, and the first 15 that remain are shown.
+  areaColours: [
+    '#f84541',  // red
+    '#3ea4ff',  // blue
+    '#2f9b58',  // green
+    '#ff802f',  // orange
+    '#8e44ec',  // purple
+    '#ff5fb8',  // pink
+    '#ffd60a',  // yellow
+    '#00c2b2',  // turquoise
+    '#a6e22e',  // lime
+    '#8b5a2b',  // brown
+    '#c9a7ff',  // lilac
+    '#1f3fbf',  // navy
+    '#8c1d40',  // maroon
+    '#00e5ff',  // cyan
+    '#f5c9a0',  // peach
+    '#7d8f00',  // olive
+    '#c2189b',  // magenta
+    '#8a94a6',  // grey
+    '#9ff0c0',  // mint
+  ],
+
   // How thick the lines on the map are, in pixels. Bigger is thicker; decimals like 1.5 are fine.
   lineWidths: {
     area: 3,       // outline of each work area

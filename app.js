@@ -425,9 +425,11 @@ function areaView(a) {
 }
 
 /* ---------- modal + forms ---------- */
-function modal(html, onSubmit) {
+// Every panel gets an X that stays in view, except short questions and ones where closing would lose something.
+function modal(html, onSubmit, withX = true) {
   const m = $('#modal');
-  $('#modalCard').innerHTML = html;
+  $('#modalCard').innerHTML = (withX ? '<div class="modalx"><button type="button" class="x" data-close aria-label="Close">×</button></div>' : '') + html;
+  $('#modalCard').scrollTop = 0;
   m.hidden = false;
   const f = $('#modalCard form');
   setTimeout(() => f?.querySelector('input:not([type=hidden]),select,textarea')?.focus({ preventScroll: true }), 50);
@@ -445,7 +447,7 @@ function modal(html, onSubmit) {
     m.onclick = e => { if (e.target === m) done(false); };
   });
 }
-const ask = (msg, yes = 'Yes') => modal(`<form><p>${msg}</p><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">${esc(yes)}</button></div></form>`, () => true);
+const ask = (msg, yes = 'Yes') => modal(`<form><p>${msg}</p><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">${esc(yes)}</button></div></form>`, () => true, false);
 
 function peopleList() {
   return [...new Set([...S.members.map(m => m.name), ...S.records.map(r => r.person)])].filter(Boolean).sort();
@@ -489,24 +491,44 @@ async function openRecordForm(r = {}) {
   return p;
 }
 
-// Colours already used on this site (with who they seem to belong to), plus "use status colour".
+// Colours already used on this site (with who they seem to belong to), plus "use status colour",
+// then the spare ones from config.js that don't look like a colour already taken.
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+const alike = (a, b) => /^#[0-9a-f]{6}/i.test(a) && /^#[0-9a-f]{6}/i.test(b) && Math.hypot(...rgb(a).map((v, i) => v - rgb(b)[i])) < 60;
+// A border to go with a colour: a darker shade of it, or a lighter one if it's already very dark.
+const edge = c => {
+  if (!/^#[0-9a-f]{6}$/i.test(c)) return 'var(--vis)';
+  const v = rgb(c), dark = v[0] * 0.3 + v[1] * 0.59 + v[2] * 0.11 < 60;
+  return `rgb(${v.map(x => Math.round(dark ? x + (255 - x) * 0.5 : x * 0.55)).join(',')})`;
+};
+// Everyone keeps one colour. It's found from the name before the number ("North 2" -> North): this site's areas first,
+// then other sites, then suggestions still waiting, so a colour someone has just asked for isn't offered to anyone else.
+const colouredAreas = () => [...areasOf(), ...S.areas.filter(x => x.site_id !== S.siteId && !isTotal(x)), ...S.edit_requests.filter(r => r.status === 'pending' && r.proposed?.name).map(r => r.proposed)]
+  .filter(x => x.color && x.color !== 'none');
+function personColour(name, exceptId) {
+  const g = groupOf({ name });
+  if (['other', 'area', 'new area'].includes(g)) return null;  // not a person
+  return colouredAreas().find(x => (!x.id || x.id !== exceptId) && groupOf(x) === g)?.color || null;
+}
 function colourChoices(a) {
   const used = new Map();
-  of('areas').forEach(x => { if (x.color && x.color !== 'none' && !used.has(x.color)) used.set(x.color, x.name.replace(/\s*\d+.*$/, '')); });
+  colouredAreas().forEach(x => { if (!used.has(x.color)) used.set(x.color, x.name.replace(/\s*\d+.*$/, '')); });
   const cur = a.color || '';
-  const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg}"></i>${esc(label)}</span></label>`;
-  return opt('', 'Status colour', ST[a.status]?.color || '#888') + [...used].map(([c, who]) => opt(c, who, c)).join('') + opt('none', 'Outline only', 'transparent');
+  const opt = (v, label, bg) => `<label class="chip"><input type="radio" name="color" value="${esc(v)}" ${v === cur ? 'checked' : ''}><span><i style="background:${bg};border-color:${edge(bg)}"></i>${esc(label)}</span></label>`;
+  const spare = (C.areaColours || []).filter(c => ![...used.keys()].some(u => alike(u, c))).slice(0, 15);
+  return `<div class="chips">${opt('', 'Status colour', ST[a.status]?.color || '#888') + [...used].map(([c, who]) => opt(c, who, c)).join('') + opt('none', 'Outline only', 'transparent')}</div>`
+    + (spare.length ? `<div class="swatches">${spare.map((c, i) => `<label class="chip"><input type="radio" name="color" value="${esc(c)}" aria-label="Spare colour ${i + 1}" ${c === cur ? 'checked' : ''}><span style="background:${esc(c)};border-color:${edge(c)}"></span></label>`).join('')}</div>` : '');
 }
 async function openAreaForm(a = {}, geom = null, asTotal = false) {
   const isNew = !a.id;
   const admin = isAdmin();
   const makeTotal = admin && (a.is_total === true || asTotal || (isNew && !totalOf()));
-  return modal(`<form><h2>${isNew ? 'New area' : esc(a.name)}</h2>
+  const p = modal(`<form><h2>${isNew ? 'New area' : esc(a.name)}</h2>
     ${geom ? `<p class="meta">Size: <b>${sizeText(geom)}</b></p>` : ''}
     <label>Name <input name="name" required value="${esc(a.name || (makeTotal && isNew ? 'Total area' : ''))}"></label>
     ${admin ? `<label class="inline"><input type="checkbox" name="is_total" ${makeTotal ? 'checked' : ''} style="width:24px;height:24px;margin:0"> This is the whole site: the total area boundary</label>` : ''}
     <label>Status <select name="status">${C.statuses.map(s => `<option value="${s.key}" ${s.key === (a.status || 'todo') ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}</select></label>
-    <fieldset><legend>Colour</legend><div class="chips">${colourChoices(a)}</div></fieldset>
+    <fieldset><legend>Colour</legend>${colourChoices(a)}</fieldset>
     <label>Notes <textarea name="notes" rows="2">${esc(a.notes || '')}</textarea></label>
     ${admin ? '' : '<label>Why the change? <input name="note"></label>'}
     <div class="actions">${!isNew && admin ? '<button type="button" class="danger" id="delArea">Delete area</button>' : ''}<button type="button" data-close>Cancel</button><button class="primary">${admin ? 'Save' : 'Send request'}</button></div></form>`,
@@ -525,6 +547,16 @@ async function openAreaForm(a = {}, geom = null, asTotal = false) {
       toast('Sent to the site admin to approve');
     }
   }).finally(() => { if (drawing) { drawing = false; flushAreas(); } });
+  // Typing a name we know picks that person's colour, unless a colour has been chosen by hand.
+  const f = $('#modalCard form');
+  let byHand = false;
+  f.addEventListener('change', e => { if (e.target.name === 'color') byHand = true; });
+  f.elements.name.addEventListener('input', e => {
+    if (byHand) return;
+    const want = personColour(e.target.value.trim(), a.id) ?? (a.color || '');
+    f.querySelectorAll('[name=color]').forEach(r => { r.checked = r.value === want; });
+  });
+  return p;
 }
 document.addEventListener('click', async e => {
   if (e.target.id !== 'delArea') return;
@@ -613,8 +645,16 @@ function showBar(text, buttons) {
     btn.onclick = fn; b.append(btn);
   });
   b.hidden = false;
+  fitBar();
 }
-function hideBar() { $('#editBar').hidden = true; }
+// Moves the map's own buttons down so the bar never sits under them.
+function fitBar() {
+  const b = $('#editBar');
+  $('main').classList.toggle('bar', !b.hidden);
+  $('main').style.setProperty('--bar', b.hidden ? '0px' : b.offsetHeight + 10 + 'px');
+}
+addEventListener('resize', fitBar);
+function hideBar() { $('#editBar').hidden = true; fitBar(); }
 
 /* ---------- requests ---------- */
 function showRequest(r) {
@@ -710,7 +750,7 @@ function saveTrackForm(geom) {
     <label>Name <input name="name" required value="${esc('Walk ' + fmtShort(today()))}"></label>
     <div class="row"><label>Who <input name="person" list="dlPeople" value="${esc(S.me.name)}"></label><label>Date <input type="date" name="track_date" value="${today()}"></label></div>
     <div class="actions"><button type="button" data-close>Discard</button><button class="primary">Save</button></div></form>`,
-  fd => save('tracks', { id: uuid(), site_id: S.siteId, name: fd.get('name'), person: fd.get('person'), track_date: fd.get('track_date'), geom, created_by: S.me.id }));
+  fd => save('tracks', { id: uuid(), site_id: S.siteId, name: fd.get('name'), person: fd.get('person'), track_date: fd.get('track_date'), geom, created_by: S.me.id }), false);
 }
 
 /* ---------- offline map download ---------- */

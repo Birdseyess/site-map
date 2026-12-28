@@ -47,7 +47,7 @@ main { position: relative; flex: 1; }
 .leaflet-bar a { width: 40px !important; height: 40px !important; line-height: 40px !important; }
 
 /* floating buttons */
-#fabs { position: absolute; z-index: 500; right: 10px; top: 150px; max-height: calc(100% - 160px); overflow-y: auto; padding: 2px; display: flex; flex-direction: column; gap: 10px; }
+#fabs { position: absolute; z-index: 500; right: 10px; top: calc(150px + var(--bar, 0px)); max-height: calc(100% - 160px - var(--bar, 0px)); overflow-y: auto; padding: 2px; display: flex; flex-direction: column; gap: 10px; }
 #fabs button {
   min-width: 52px; min-height: 52px; border-radius: 26px; border: 0; padding: 0 12px;
   background: #fff; color: var(--forest); box-shadow: 0 2px 8px #0005;
@@ -55,9 +55,12 @@ main { position: relative; flex: 1; }
 }
 #fabs button.on { background: var(--vis); color: #fff; }
 #locBtn.on { background: #2a8cff; }
+/* while drawing or reshaping: map buttons move below the bar, and the ones you can't use are hidden */
+.bar .leaflet-top { margin-top: var(--bar); }
+.bar #layersBtn, .bar #trkBtn, .bar #drawBtn { display: none; }
 
 #editBar {
-  position: absolute; z-index: 600; left: 10px; right: 10px; top: 10px;
+  position: absolute; z-index: 1100; left: 10px; right: 10px; top: 10px;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px;
   background: var(--forest); color: #fff; border-radius: var(--r); box-shadow: 0 4px 14px #0006;
 }
@@ -152,10 +155,13 @@ h3.day small { color: var(--mut); font-weight: 600; }
 .arealist .trk span { color: var(--mut); font-size: 14px; }
 .arealist .act { display: flex; gap: 6px; }
 
-.areahead { display: flex; align-items: center; gap: 4px; padding-top: 2px; }
+.areahead { display: flex; align-items: center; gap: 4px; padding: 2px 0; position: sticky; top: 0; z-index: 1; background: var(--bg); }
 .areahead h2 { margin: 0; font-size: 28px; line-height: 1.1; flex: 1; }
 .areahead i { width: 22px; height: 22px; }
-.x { width: 44px; height: 44px; border: 0; background: var(--bg2); border-radius: 50%; font-size: 26px; line-height: 1; }
+.x { width: 44px; height: 44px; border: 0; background: var(--bg2); border-radius: 50%; font-size: 26px; line-height: 1; padding: 0; }
+.modalx { position: sticky; top: 0; z-index: 3; height: 0; display: flex; justify-content: flex-end; }
+.modalx .x { flex: none; box-shadow: 0 1px 5px #0004; }
+.modalx ~ * h2 { padding-right: 52px; }
 .meta { color: var(--mut); margin: 4px 0 8px; font-size: 15px; }
 label.inline { display: flex; align-items: center; gap: 10px; font-weight: 600; }
 label.inline select { flex: 1; }
@@ -184,6 +190,9 @@ legend { font-weight: 600; font-size: 15px; margin-bottom: 4px; }
 .chip span { display: inline-flex; align-items: center; min-height: 40px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--line); font-weight: 500; }
 .chip input:checked + span { background: var(--forest2); color: #fff; border-color: var(--forest2); }
 .chip input:focus-visible + span { outline: 3px solid var(--vis); }
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.swatches .chip span { width: 40px; padding: 0; border-radius: 10px; border-width: 3px; }
+.swatches .chip input:checked + span { box-shadow: 0 0 0 2px var(--bg), 0 0 0 5px var(--ink); }
 .chipbtn.on { background: var(--forest2); color: #fff; border-color: var(--forest2); }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .crew { list-style: none; padding: 0; margin: 0 0 8px; }
