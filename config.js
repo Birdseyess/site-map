@@ -24,7 +24,7 @@ window.APP_CONFIG = {
     area: 3,       // outline of each work area
     selected: 5,   // outline of the area you've tapped
     boundary: 3,   // dashed line round the whole site
-    track: 5       // GPS tracks
+    track: 2       // GPS tracks
   },
 
   // Suggestions shown in the Tools box (people can still type anything).
