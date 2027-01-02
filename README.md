@@ -33,8 +33,8 @@ Open http://localhost:8765.
 The site is on **GitHub Pages**: https://birdseyess.github.io/site-map/, served from the `main` branch of github.com/Birdseyess/site-map. After changing any app file, bump `cm-shell-vN` in `sw.js`, then commit and push to `main`. It updates in about a minute.
 
 ### 3. Getting the crew on
-- Send the link and the crew code. Each person opens it, enters their name and the code, then uses **Add to Home Screen** so it opens like an app.
-- Admins join with the **admin code**. Admins can make others admin from **Menu → Crew**.
+- In the app, an admin goes to **Menu → Crew → Make a crew link**, types the crew code, and sends the link. Each person opens it and enters just their name. On iPhone, use **Add to Home Screen** first and join from there. Treat the link like a password, and never put it in this repo.
+- Admins join with the **admin code**, typed in on the join screen. Admins can make others admin from **Menu → Crew**.
 - To change a code later, run this in the Supabase SQL Editor:
   `update app_secrets set value = 'new-code' where key = 'crew_code';`
 

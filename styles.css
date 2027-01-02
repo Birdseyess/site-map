@@ -222,6 +222,8 @@ form .chip input { position: absolute; inset: 0; width: 100%; height: 100%; min-
 #join p { opacity: .85; margin: 0 0 18px; }
 #join input { background: #fff; color: #111; border: 0; }
 #join button { width: 100%; font-size: 18px; }
+#join #joinOther { margin-top: 10px; min-height: 44px; background: none; border: 0; color: #fff; font-size: 16px; text-decoration: underline; }
+#join .iostip { background: #ffffff1f; border-radius: 10px; padding: 10px 12px; font-size: 15px; opacity: 1; }
 #joinErr { color: #ffb4a8 !important; min-height: 1.4em; }
 #loading { position: fixed; inset: 0; z-index: 2400; display: grid; place-items: center; background: var(--forest); color: #fff; font-size: 18px; padding: 20px; text-align: center; }
 #loading[hidden], [hidden] { display: none !important; }

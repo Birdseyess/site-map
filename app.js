@@ -871,6 +871,7 @@ async function openMenu() {
     <button type="button" class="ghost" data-m="export">Export records (CSV)</button>` : ''}
     <h3>Crew</h3>
     <ul class="crew">${S.members.slice().sort((a, b) => a.name.localeCompare(b.name)).map(m => `<li>${esc(m.name)} <span>${m.role}</span>${admin && m.user_id !== S.me.id ? `<button type="button" class="mini" data-role="${esc(m.user_id)}">${m.role === 'admin' ? 'Make crew' : 'Make admin'}</button>` : ''}</li>`).join('')}</ul>
+    ${admin ? '<button type="button" class="ghost" data-m="crew-link">Make a crew link</button>' : ''}
     <button type="button" class="ghost" data-m="rename">Change my name (${esc(S.me.name)})</button>
     <a class="ghost btnlink" href="help.html" target="_blank" rel="noopener">Quick start guide</a>
     <button type="button" class="ghost" data-m="signout">${store.demo ? 'Reset demo' : 'Sign out on this phone'}</button>
@@ -890,9 +891,28 @@ async function openMenu() {
     $('#modal').hidden = true;
     ({
       'new-site': newSite, offline: cacheView, 'import-areas': () => importAreas(null), 'import-sheet': importSheet, export: exportCSV,
-      rename: renameMe, signout: signOut, layers: openLayers
+      rename: renameMe, signout: signOut, layers: openLayers, 'crew-link': makeCrewLink
     })[act]?.();
   });
+  return p;
+}
+// The app can't read the codes, so the admin types the crew code here. It only goes into the link.
+async function makeCrewLink() {
+  let link = '';
+  await modal(`<form><h2>Make a crew link</h2><p class="meta">Anyone who opens this link can join as crew by typing just their name.</p>
+    <label>Crew code <input name="code" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+    <p class="rec-note"><b>Use the crew code, not the admin code.</b> A link made with the admin code would make everyone an admin.</p>
+    <div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Make link</button></div></form>`,
+  fd => { link = crewLink(String(fd.get('code')).trim()); });
+  if (!link) return;
+  const p = modal(`<form><h2>Your crew link</h2><p class="meta">Send this to the crew only, not anywhere public. Try it yourself first in a private window. If you change the crew code, this link stops working and you'll need to make a new one.</p>
+    <label>Link <input name="link" readonly value="${esc(link)}"></label>
+    <div class="actions">${navigator.share ? '<button type="button" class="ghost" id="shareLink">Share</button>' : ''}<button class="primary">Copy link</button></div></form>`,
+  async () => {
+    try { await navigator.clipboard.writeText(link); toast('Crew link copied'); }
+    catch { $('#modalCard [name=link]').select(); toast('Press and hold the link to copy it'); return false; }
+  });
+  $('#shareLink')?.addEventListener('click', () => navigator.share({ title: C.appName, url: link }).catch(() => {}));
   return p;
 }
 function newSite() {
@@ -912,7 +932,7 @@ function renameMe() {
   });
 }
 async function signOut() {
-  if (!await ask(store.demo ? 'Clear all demo data and start again?' : 'Sign out on this phone? You will need the crew code to get back in.', store.demo ? 'Reset' : 'Sign out')) return;
+  if (!await ask(store.demo ? 'Clear all demo data and start again?' : 'Sign out on this phone? You will need the crew link or a code to get back in.', store.demo ? 'Reset' : 'Sign out')) return;
   await store.signOut(); localStorage.removeItem('cm-demo-seeded'); location.reload();
 }
 // Avenza names like "North 2  complete (0.01 area at top still left" -> name, status, note
@@ -1139,20 +1159,46 @@ function setSync(s) {
   if (k === 'error') toast('A queued change was refused by the server: ' + s.slice(6), 8000);
 }
 
+// A crew link ends in #join=<crew code>. That part of an address stays on the phone: it isn't sent to the web host.
+const codeIn = text => {
+  const m = /#join=([^&\s]+)/.exec(text);
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]); } catch { return ''; }
+};
+const crewLink = code => location.origin + location.pathname.replace(/index\.html$/, '') + '#join=' + encodeURIComponent(code);
 function join() {
   return new Promise(ok => {
-    const j = $('#join');
+    const j = $('#join'), codeBox = $('#joinCode'), codeLabel = codeBox.closest('label');
+    const iosTab = navigator.standalone === false;  // Safari on iPhone or iPad, not opened from the home screen
     j.hidden = false;
-    if (store.demo) { $('#joinCode').required = false; $('#joinCode').closest('label').hidden = true; }
+    // With a crew link only a name is needed. The code box stays one tap away, for admins.
+    const other = document.createElement('button');
+    other.type = 'button'; other.id = 'joinOther'; other.textContent = 'I have a code to type in';
+    $('#joinForm button').after(other);
+    let linkCode = '';
+    const showCode = on => { codeLabel.hidden = !on; codeBox.required = on; other.hidden = on || store.demo; };
+    const readLink = () => { linkCode = codeIn(location.hash); showCode(!store.demo && !linkCode); };
+    other.addEventListener('click', () => { linkCode = ''; $('#joinErr').textContent = ''; showCode(true); codeBox.focus(); });
+    readLink();
+    addEventListener('hashchange', () => { if (!j.hidden) readLink(); });
+    if (iosTab && !store.demo) {
+      // The home screen app on iPhone doesn't share its sign-in with Safari. Without the manifest,
+      // the icon keeps this exact address, so it opens with the crew link still in place.
+      if (linkCode) document.querySelector('link[rel=manifest]')?.remove();
+      $('#joinErr').insertAdjacentHTML('beforebegin', '<p class="iostip"><b>On iPhone, do this first:</b> tap the Share button, then <b>Add to Home Screen</b>. Open Site map from there and join. If you join here instead, the home screen app will ask you again.</p>');
+    }
     $('#joinForm').onsubmit = async e => {
       e.preventDefault();
       const btn = $('#joinForm button'); btn.disabled = true;
+      $('#joinErr').textContent = '';
+      const typed = codeBox.value.trim();
       try {
-        const me = await store.join($('#joinName').value.trim(), $('#joinCode').value.trim());
+        const me = await store.join($('#joinName').value.trim(), linkCode || codeIn(typed) || typed);  // a whole crew link pasted in the box works too
         if (!me) throw new Error('Could not join');
+        if (!iosTab) history.replaceState(null, '', location.pathname + location.search);  // tidy the code out of the address
         j.hidden = true; ok(me);
       } catch (err) {
-        $('#joinErr').textContent = /code/i.test(err.message) ? 'That code is not right. Capitals and spaces count.' : err.message;
+        $('#joinErr').textContent = !/code/i.test(err.message) ? err.message : linkCode ? 'This crew link has stopped working. Ask for a new one.' : 'That code is not right. Capitals and spaces count.';
       } finally { btn.disabled = false; }
     };
   });

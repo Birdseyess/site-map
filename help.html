@@ -111,7 +111,8 @@ footer p { margin: 0 0 10px; }
   <div class="cols">
     <ol class="steps">
       <li>Open the link you were sent. It works in Safari on iPhone or Chrome on Android.</li>
-      <li>Type <b>your name</b> and the <b>crew code</b> you were given. Tap <b class="btn o">Join</b>.</li>
+      <li><b>On iPhone, do the last step first,</b> then open the app from your home screen. Otherwise you'll have to join twice.</li>
+      <li>Type <b>your name</b> and tap <b class="btn o">Join</b>. If it asks for a code, type the one you were given or paste in the whole crew link.</li>
       <li>When the phone asks to use your location, tap <b>Allow</b>.</li>
       <li>Put it on your home screen so it opens like an app:
         <ul><li><b>iPhone:</b> the Share button, then <b>Add to Home Screen</b>.</li>
@@ -231,7 +232,8 @@ footer p { margin: 0 0 10px; }
       <li><b>Add a site here:</b> move the map to the new site first.</li>
       <li><b>Crew:</b> see who has joined, and make someone admin or back to crew.</li>
       <li><b>Requests tab:</b> <b class="btn">Approve</b> or <b class="btn">Reject</b> the crew's suggested changes. Once answered, <b class="btn">Delete</b> removes one from the list, and <b class="btn">Clear request history</b> removes them all. The map isn't affected, and requests still waiting are kept.</li>
-      <li>To change the crew code (e.g. when someone leaves the job), edit it in the <b>app_secrets</b> table in Supabase.</li>
+      <li><b>Make a crew link:</b> in the <b>Menu</b>, under Crew. Type the crew code and send the link it gives you. The crew then only need to type their name. Never use the admin code for this.</li>
+      <li>To change the crew code, edit it in the <b>app_secrets</b> table in Supabase, then make a new crew link. The old link stops working for new people, but anyone who has already joined stays in.</li>
     </ul>
   </div>
 </section>
@@ -243,7 +245,7 @@ footer p { margin: 0 0 10px; }
       <tr><td><b>"Location permission is off"</b></td><td>iPhone: Settings → Safari → Location → Allow. Android: tap the icon next to the web address, then Permissions → Location.</td></tr>
       <tr><td><b>I can't see the latest changes</b></td><td>Check the top bar says <b>● Live</b>. Close and reopen the app.</td></tr>
       <tr><td><b>It says "That code is not right"</b></td><td>Check the code you were given. Capitals and spaces count.</td></tr>
-      <tr><td><b>New phone, or I cleared my browser</b></td><td>Join again with your name and the crew code.</td></tr>
+      <tr><td><b>New phone, or I cleared my browser</b></td><td>Open the crew link again and type your name.</td></tr>
       <tr><td><b>An area I need has disappeared</b></td><td>Check <b>Layers</b>: you may have hidden that person or completed areas. Tap <b class="btn">Show all</b>.</td></tr>
       <tr><td><b>"1 to upload" won't go away</b></td><td>Open the app somewhere with signal and leave it a minute.</td></tr>
     </tbody>
