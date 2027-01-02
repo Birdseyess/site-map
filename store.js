@@ -99,7 +99,7 @@ async function supabaseStore(cfg) {
       if (r.error) throw r.error;
       data = r.data;
     } catch (e) { return isNetErr(e) ? cached : null; }
-    if (!data) return null;
+    if (!data) { ['cm-me', 'cm-cache'].forEach(k => localStorage.removeItem(k)); return null; }  // not a member, or removed
     const m = { id: data.user_id, name: data.name, role: data.role };
     put('cm-me', m);
     return m;

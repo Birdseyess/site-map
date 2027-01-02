@@ -216,9 +216,87 @@ function sheetToRecords(text, siteId) {
 }
 
 /* ---------- map ---------- */
-const map = L.map('map', { zoomControl: false, attributionControl: true, rotate: true, zoomAnimation: false, markerZoomAnimation: false, touchRotate: true, rotateControl: { closeOnZeroBearing: false }, bearing: 0 });
+// Zooming with the buttons or a double tap normally throws the whole photo away and loads it again, which flashes the
+// background. Keep the old photo, stretched, until the sharper one has loaded on top of it.
+const hardReset = L.Map.prototype._resetView;
+L.Map.include({
+  _resetView(center, zoom, noMoveStart) {
+    zoom = this._limitZoom(zoom);
+    if (!this._loaded || Math.abs(zoom - this._zoom) > 4) return hardReset.call(this, center, zoom, noMoveStart);
+    const zoomed = zoom !== this._zoom;
+    this._moveStart(zoomed, noMoveStart)._move(center, zoom)._moveEnd(zoomed);
+  }
+});
+// Two-finger moves. The rotate library's own version let shapes drift off the photo until you let go, turned the map a
+// frame ahead of zooming it, and reloaded every tile at the end. This one does it all in one step per frame.
+const TURN_AFTER = 8;  // degrees of twist before the map starts to turn, so a plain pinch stays straight
+let pinching = false;
+L.Renderer.mergeOptions({ padding: 0.4 });  // shapes just off the screen are ready before you drag to them
+const rendererEvents = L.Renderer.prototype.getEvents;
+L.Renderer.include({
+  // Redrawing shapes half way through a pinch loses their scale. They are redrawn once, at the end.
+  getEvents() { return { ...rendererEvents.call(this), rotate() { if (!pinching) this._update(); } }; }
+});
+L.Map.TouchGestures.include({
+  _fingers(e) { return [0, 1].map(i => this._map.mouseEventToContainerPoint(e.touches[i])); },
+  _onTouchStart(e) {
+    const m = this._map;
+    if (e.touches?.length !== 2 || pinching) return;
+    const [a, b] = this._pts = this._fingers(e);
+    m._stop();
+    pinching = true;
+    this._moved = false;
+    this._dist = a.distanceTo(b) || 1;
+    this._angle = Math.atan2(a.x - b.x, a.y - b.y);
+    this._twist = this._slack = 0;
+    this._zoom0 = this._zoom = m.getZoom();
+    this._center = m.getCenter();
+    this._bearing0 = m.getBearing();
+    this._under = m.containerPointToLatLng(a.add(b).divideBy(2));  // the spot between the fingers stays between them
+    L.DomEvent.on(document, 'touchmove', this._onTouchMove, this).on(document, 'touchend touchcancel', this._onTouchEnd, this);
+    L.DomEvent.preventDefault(e);
+  },
+  _onTouchMove(e) {
+    if (e.touches?.length !== 2 || !pinching) return;
+    this._pts = this._fingers(e);
+    this._frame ||= requestAnimationFrame(() => this._apply());
+    L.DomEvent.preventDefault(e);
+  },
+  _apply() {
+    this._frame = 0;
+    const m = this._map, [a, b] = this._pts;
+    if (!this._moved) { m._moveStart(true, false); this._moved = true; }
+    const angle = Math.atan2(a.x - b.x, a.y - b.y);
+    const step = angle - this._angle;
+    this._twist += Math.atan2(Math.sin(step), Math.cos(step)) * 180 / Math.PI;
+    this._angle = angle;
+    if (this.rotate) {
+      if (!this._slack && Math.abs(this._twist) > TURN_AFTER) this._slack = Math.sign(this._twist) * TURN_AFTER;
+      if (this._slack) m.setBearing(this._bearing0 - this._twist + this._slack);
+    }
+    this._zoom = Math.max(m.getMinZoom(), Math.min(m.getMaxZoom(), m.getScaleZoom(a.distanceTo(b) / this._dist, this._zoom0)));
+    const off = a.add(b).divideBy(2).subtract(m.getSize().divideBy(2)).rotate(-m.getBearing() * Math.PI / 180);
+    this._center = m.unproject(m.project(this._under, this._zoom).subtract(off), this._zoom);
+    m._move(this._center, this._zoom, { pinch: true, round: false });
+  },
+  _onTouchEnd() {
+    if (!pinching) return;
+    L.DomEvent.off(document, 'touchmove', this._onTouchMove, this).off(document, 'touchend touchcancel', this._onTouchEnd, this);
+    if (this._frame) { cancelAnimationFrame(this._frame); this._apply(); }
+    pinching = false;
+    if (!this._moved) return;
+    const m = this._map;
+    m._move(this._center, this._zoom, undefined, true);
+    m.fire('zoom').fire('move');
+    m._moveEnd(true);
+  }
+});
+const map = L.map('map', { zoomControl: false, attributionControl: true, rotate: true, zoomSnap: 0, zoomAnimation: false, markerZoomAnimation: false, touchRotate: true, rotateControl: { closeOnZeroBearing: false }, bearing: 0 });
 const SAT = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const sat = L.tileLayer(SAT, { maxZoom: 21, maxNativeZoom: 19, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' }).addTo(map);
+// A coarse copy of the photo underneath, so the edges aren't blank while sharp tiles load.
+const under = L.tileLayer(SAT, { tileSize: 1024, zoomOffset: -2, minZoom: 2, maxZoom: 21, maxNativeZoom: 19, zIndex: 0 }).addTo(map);
+sat.on('add', () => under.addTo(map)).on('remove', () => under.remove());
 const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 21, maxNativeZoom: 19, attribution: '© OpenStreetMap contributors' });
 L.control.layers({ Satellite: sat, 'Street map': osm, Blank: L.layerGroup() }, null, { position: 'topright' }).addTo(map);
 L.control.zoom({ position: 'topright' }).addTo(map);
@@ -976,7 +1054,7 @@ function saveTrackForm(geom) {
 /* ---------- offline map download ---------- */
 async function cacheView() {
   if (!('caches' in self)) return toast('This browser cannot store maps offline');
-  const b = map.getBounds(), z0 = Math.max(13, map.getZoom() - 2), z1 = 19;
+  const b = map.getBounds(), z0 = Math.max(13, Math.round(map.getZoom()) - 2), z1 = 19;
   const urls = [];
   for (let z = z0; z <= z1; z++) {
     const n = 2 ** z;
@@ -1075,7 +1153,7 @@ async function openMenu() {
     <button type="button" class="ghost" data-m="import-sheet">Import old records from the spreadsheet (CSV)</button>
     <button type="button" class="ghost" data-m="export">Export records (CSV)</button>` : ''}
     <h3>Crew</h3>
-    <ul class="crew">${S.members.slice().sort((a, b) => a.name.localeCompare(b.name)).map(m => `<li>${esc(m.name)} <span>${m.role}</span>${admin && m.user_id !== S.me.id ? `<button type="button" class="mini" data-role="${esc(m.user_id)}">${m.role === 'admin' ? 'Make crew' : 'Make admin'}</button>` : ''}</li>`).join('')}</ul>
+    <ul class="crew">${S.members.slice().sort((a, b) => a.name.localeCompare(b.name)).map(m => `<li><div><b>${esc(m.name)}</b><span>${m.role}${S.members.some(x => x !== m && norm(x.name) === norm(m.name)) && m.joined_at ? ' · joined ' + fmtShort(m.joined_at.slice(0, 10)) : ''}</span></div>${admin && m.user_id !== S.me.id ? `<button type="button" class="mini" data-role="${esc(m.user_id)}">${m.role === 'admin' ? 'Make crew' : 'Make admin'}</button><button type="button" class="mini" data-kick="${esc(m.user_id)}">Remove</button>` : ''}</li>`).join('')}</ul>
     ${admin ? '<button type="button" class="ghost" data-m="crew-link">Make a crew link</button>' : ''}
     <button type="button" class="ghost" data-m="rename">Change my name (${esc(S.me.name)})</button>
     <a class="ghost btnlink" href="help.html" target="_blank" rel="noopener">Quick start guide</a>
@@ -1092,6 +1170,7 @@ async function openMenu() {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.site) { $('#modal').hidden = true; setSite(t.dataset.site, true); }
     if (t.dataset.role) { const m = S.members.find(x => x.user_id === t.dataset.role); await patch('members', m.user_id, { role: m.role === 'admin' ? 'crew' : 'admin' }); $('#modal').hidden = true; openMenu(); }
+    if (t.dataset.kick) { await removeMember(S.members.find(x => x.user_id === t.dataset.kick)); openMenu(); return; }
     const act = t.dataset.m; if (!act) return;
     $('#modal').hidden = true;
     ({
@@ -1100,6 +1179,27 @@ async function openMenu() {
     })[act]?.();
   });
   return p;
+}
+// Takes someone off the crew. Areas always stay; their own tracks and waiting requests only go if ticked.
+function removeMember(m) {
+  if (!m || !isAdmin()) return;
+  const mine = x => x.created_by === m.user_id;
+  const tracks = S.tracks.filter(mine), reqs = S.edit_requests.filter(x => mine(x) && x.status === 'pending');
+  const box = (name, n, one) => n ? `<label class="inline"><input type="checkbox" name="${name}" style="width:24px;height:24px;margin:0"> Also delete their ${n} ${one}${n === 1 ? '' : 's'}</label>` : '';
+  return modal(`<form><h2>Remove ${esc(m.name)}?</h2>
+    <p>They will be signed out and won't see the map any more. Every area on the map stays, including any they drew, and so do work records.</p>
+    ${box('tracks', tracks.length, 'track')}${box('reqs', reqs.length, 'waiting request')}
+    <p class="meta">They can join again if they still have the crew link. To stop that, change the crew code.</p>
+    <div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Remove</button></div></form>`, async fd => {
+    if (!navigator.onLine) { toast('You need signal to remove someone'); return false; }
+    if (fd.get('tracks')) for (const x of tracks) await removeRow('tracks', x.id);
+    if (fd.get('reqs')) for (const x of reqs) await removeRow('edit_requests', x.id);
+    await removeRow('members', m.user_id);
+    // The server ignores a delete it doesn't allow without saying so, so look again.
+    S.members = await store.list('members');
+    if (S.members.some(x => x.user_id === m.user_id)) throw new Error(`Could not remove ${m.name}. Check your signal and try again.`);
+    toast(`${m.name} removed`);
+  });
 }
 // The app can't read the codes, so the admin types the crew code here. It only goes into the link.
 async function makeCrewLink() {
@@ -1123,7 +1223,7 @@ async function makeCrewLink() {
 function newSite() {
   return modal(`<form><h2>Add a site</h2><p class="meta">The map opens here for this site. Move the map first if needed.</p><label>Site name <input name="name" required></label><div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Add</button></div></form>`, async fd => {
     const c = map.getCenter();
-    const s = { id: uuid(), name: String(fd.get('name')).trim(), center_lat: c.lat, center_lng: c.lng, zoom: map.getZoom() };
+    const s = { id: uuid(), name: String(fd.get('name')).trim(), center_lat: c.lat, center_lng: c.lng, zoom: Math.round(map.getZoom()) };
     await save('sites', s);
     setSite(s.id);
     if (isAdmin()) setTimeout(() => startDraw(true), 100);  // every site starts with its total area
@@ -1338,6 +1438,8 @@ addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#modal').hidden
 /* ---------- live data ---------- */
 function onChange(t, type, row) {
   if (!S[t] || !row) return;
+  // An admin removed this person: clear the map off this phone and go back to the join screen.
+  if (t === 'members' && type === 'DELETE' && S.me && row.user_id === S.me.id) { store.signOut().finally(() => location.reload()); return; }
   if (type === 'DELETE') S[t] = S[t].filter(r => r[pk(t)] !== row[pk(t)]);
   else upsertLocal(t, row);
   if (t === 'members' && row.user_id === S.me?.id && type !== 'DELETE') { S.me.role = row.role; S.me.name = row.name; }
@@ -1348,6 +1450,7 @@ async function reload() {
   TABLES.forEach((t, i) => { S[t] = lists[i]; });
   const m = S.members.find(x => x.user_id === S.me?.id);
   if (m) { S.me.role = m.role; S.me.name = m.name; }
+  else if (!S.members.length && navigator.onLine && !await store.me()) { location.reload(); return; }  // removed while the app was closed
   if (!site()) S.siteId = (S.sites.find(s => s.id === lsGet('cm-site')) || S.sites[0])?.id || null;
   renderAll();
 }
