@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Conifer tree with the sun rising behind it">
+<rect x="-4" y="-4" width="520" height="520" fill="#16301f"/>
+<path d="M138 318A118 118 0 0 0 374 318" fill="none" stroke="#ffad70" stroke-width="36"/>
+<path d="M150.5 265.5A118 118 0 0 0 138 318M361.5 265.5A118 118 0 0 1 374 318" fill="none" stroke="#ffad70" stroke-width="36"/>
+<path d="M174 306A83 83 0 1 0 338 306Z" fill="#ff6b1a"/>
+<path d="M247 290h18v62a9 9 0 0 1-18 0Z" fill="#16301f"/>
+<g stroke-linejoin="round"><path d="M256 181.0L167.0 300.0Q211.5 298.9 256 289.3ZM256 119.1L185.7 228.6Q220.8 227.5 256 217.9ZM256 62.0L206.2 162.0Q231.1 160.9 256 151.2ZM256 181.0L345.0 300.0Q300.5 298.9 256 289.3ZM256 119.1L326.3 228.6Q291.2 227.5 256 217.9ZM256 62.0L305.8 162.0Q280.9 160.9 256 151.2Z" fill="#16301f" stroke="#16301f" stroke-width="24"/><path d="M256 181.0L167.0 300.0Q211.5 298.9 256 289.3ZM256 119.1L185.7 228.6Q220.8 227.5 256 217.9ZM256 62.0L206.2 162.0Q231.1 160.9 256 151.2Z" fill="#8fd6a0" stroke="#8fd6a0" stroke-width="5"/><path d="M256 181.0L345.0 300.0Q300.5 298.9 256 289.3ZM256 119.1L326.3 228.6Q291.2 227.5 256 217.9ZM256 62.0L305.8 162.0Q280.9 160.9 256 151.2Z" fill="#4ba869" stroke="#4ba869" stroke-width="5"/></g>
+</svg>

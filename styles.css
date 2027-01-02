@@ -56,8 +56,24 @@ main { position: relative; flex: 1; }
 #fabs button.on { background: var(--vis); color: #fff; }
 #locBtn.on { background: #2a8cff; }
 /* while drawing or reshaping: map buttons move below the bar, and the ones you can't use are hidden */
-.bar .leaflet-top { margin-top: var(--bar); }
-.bar #layersBtn, .bar #trkBtn, .bar #drawBtn { display: none; }
+.hasbar .leaflet-top { margin-top: var(--bar); }
+.hasbar #layersBtn, .hasbar #trkBtn, .hasbar #drawBtn { display: none; }
+
+/* drawing: crosshair in the middle, buttons along the bottom */
+#crosshair { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; z-index: 900; pointer-events: none; }
+#crosshair .in { stroke: #fff; }
+#crosshair .dot { fill: #fff; stroke: #000; stroke-opacity: .55; }
+#crosshair.snap .in { stroke: #5dff8f; }
+#crosshair.snap .dot { fill: #5dff8f; }
+#crosshair.idle { opacity: 0; }
+#drawTools { position: absolute; z-index: 1100; left: 10px; right: 10px; bottom: calc(26px + env(safe-area-inset-bottom)); display: flex; gap: 8px; }
+#drawTools button { flex: 1 1 0; min-height: 56px; padding: 0 6px; border: 0; border-radius: 14px; background: var(--bg); color: var(--ink); font-size: 17px; font-weight: 700; box-shadow: 0 2px 10px #0006; }
+#drawTools button.primary { flex-grow: 1.5; background: var(--vis); color: #fff; }
+#drawTools button:disabled { color: var(--mut); opacity: .75; }
+#liveSize { display: block; min-height: 1.3em; }
+.drawing .leaflet-interactive { pointer-events: none !important; }  /* taps go to the drawing, not to areas or tracks */
+@media (max-width: 899px) { .drawing #sheet { display: none; } }
+@media (min-width: 900px) { #drawTools { left: 410px; right: auto; width: 420px; } }
 
 #editBar {
   position: absolute; z-index: 1100; left: 10px; right: 10px; top: 10px;

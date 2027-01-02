@@ -1,1 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#16301f"/><path d="M120 380 L170 130 L300 150 L250 400 Z" fill="#c8412f" stroke="#ff6b1a" stroke-width="18" stroke-linejoin="round"/><path d="M300 150 L400 170 L360 400 L250 400 Z" fill="#2f8f4e" stroke="#ff6b1a" stroke-width="18" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Conifer tree with the sun rising behind it">
+<rect x="-4" y="-4" width="520" height="520" fill="#edf3e6"/>
+<circle cx="256" cy="304" r="134" fill="none" stroke="#ffa566" stroke-width="28"/>
+<circle cx="256" cy="304" r="104" fill="#ff6b1a"/>
+<path d="M246 330h20v52a10 10 0 0 1-20 0Z" fill="#16301f"/>
+<g stroke-linejoin="round"><path d="M256 202.0L181.0 346.0Q218.5 344.7 256 333.0ZM256 127.1L196.8 259.6Q226.4 258.3 256 246.6ZM256 58.0L214.0 179.0Q235.0 177.7 256 166.0ZM256 202.0L331.0 346.0Q293.5 344.7 256 333.0ZM256 127.1L315.2 259.6Q285.6 258.3 256 246.6ZM256 58.0L298.0 179.0Q277.0 177.7 256 166.0Z" fill="#edf3e6" stroke="#edf3e6" stroke-width="20"/><path d="M256 202.0L181.0 346.0Q218.5 344.7 256 333.0ZM256 127.1L196.8 259.6Q226.4 258.3 256 246.6ZM256 58.0L214.0 179.0Q235.0 177.7 256 166.0Z" fill="#4fae6d" stroke="#4fae6d" stroke-width="5"/><path d="M256 202.0L331.0 346.0Q293.5 344.7 256 333.0ZM256 127.1L315.2 259.6Q285.6 258.3 256 246.6ZM256 58.0L298.0 179.0Q277.0 177.7 256 166.0Z" fill="#1f6e40" stroke="#1f6e40" stroke-width="5"/></g>
+</svg>

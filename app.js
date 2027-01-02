@@ -229,7 +229,6 @@ map.createPane('totalPane', map.getPane('overlayPane').parentNode);  // same lay
 map.getPane('totalPane').style.zIndex = 350;
 map.getPane('totalPane').style.pointerEvents = 'none';
 map.on('zoomend', () => map.getContainer().classList.toggle('nolabels', map.getZoom() < 15));
-map.pm?.setGlobalOptions({ allowSelfIntersection: false, snappable: true, snapDistance: 15 });
 
 const totalGroup = L.featureGroup().addTo(map);
 const areaGroup = L.featureGroup().addTo(map);
@@ -609,37 +608,243 @@ async function removeRow(t, id) {
 }
 
 /* ---------- drawing and shape editing ---------- */
+// Works like Avenza: a crosshair stays in the middle and the map moves under it. Buttons along the bottom place points.
+// T is the shape being worked on. Points are [lng, lat], and rings are kept open (no repeated last point).
+const drawPane = map.createPane('drawPane', map.getPane('overlayPane').parentNode);  // rotates with the map
+drawPane.style.zIndex = 640;
+drawPane.style.pointerEvents = 'none';
+const drawSvg = L.svg({ pane: 'drawPane', padding: 1 });
+const drawGroup = L.layerGroup().addTo(map), dotGroup = L.layerGroup().addTo(map);
+const ORANGE = '#ff7a1a';
+const pathOpts = o => ({ renderer: drawSvg, pane: 'drawPane', interactive: false, color: ORANGE, weight: 4, ...o });
+const cross = document.createElement('div');
+cross.id = 'crosshair'; cross.hidden = true;
+cross.innerHTML = '<svg viewBox="0 0 64 64" width="64" height="64" aria-hidden="true"><g fill="none" stroke-linecap="round"><g stroke="#000" stroke-opacity=".55" stroke-width="6"><path d="M32 4v19M32 41v19M4 32h19M41 32h19"/></g><g class="in" stroke-width="3"><path d="M32 4v19M32 41v19M4 32h19M41 32h19"/></g></g><circle class="dot" cx="32" cy="32" r="3"/></svg>';
+map.getContainer().append(cross);
+const tools = document.createElement('div');
+tools.id = 'drawTools'; tools.hidden = true;
+$('main').append(tools);
+let T = null;
+
 function flushAreas() { if (areasDirty) { areasDirty = false; } renderAreas(); }
-let drawTotal = false;
-function startDraw(asTotal = false) {
-  drawTotal = asTotal === true;
-  if (!map.pm) return toast('Drawing tools did not load');
-  map.setBearing?.(0);  // draw with north up
-  drawing = true;
-  S.sheet = 'min'; renderTop();
-  showBar(drawTotal ? 'Outline the whole site first: tap the corners, then tap the first point to finish. This becomes the total area.' : 'Tap the map to place corners. Tap the first point to finish.', [['Cancel', () => { map.pm.disableDraw(); drawing = false; hideBar(); flushAreas(); }]]);
-  map.pm.enableDraw('Polygon', { finishOn: null, templineStyle: { color: '#ff7a1a' }, hintlineStyle: { color: '#ff7a1a', dashArray: '5 5' }, pathOptions: { color: '#ff7a1a', fillOpacity: 0.3 } });
+const toLL = p => L.latLng(p[1], p[0]);
+const toPt = ll => [+ll.lng.toFixed(7), +ll.lat.toFixed(7)];
+const px = p => map.latLngToContainerPoint(toLL(p));
+const isMulti = g => g.type === 'MultiPolygon';
+// The saved shape, with the point being moved (if any) at `moved`.
+function toolGeom(moved) {
+  const polys = T.polys.map(rings => rings.map(ring => {
+    const r = ring.map(p => (T.sel?.p === p && moved ? moved : p));
+    return [...r, r[0]];
+  }));
+  return T.multi ? { type: 'MultiPolygon', coordinates: polys } : { type: 'Polygon', coordinates: polys[0] };
 }
-map.on('pm:create', e => {
-  const geom = e.layer.toGeoJSON().geometry;
-  map.removeLayer(e.layer);
-  hideBar();
-  const asTotal = drawTotal; drawTotal = false;
-  openAreaForm({}, geom, asTotal);
-});
-function startShapeEdit(id) {
-  const l = areaLayers.get(id);
-  if (!l || !l.pm) return;
-  map.setBearing?.(0);  // edit with north up
-  editing = { id, l };
+const allRings = () => T.polys.flat();
+// True if any two edges of a ring cross each other.
+function crosses(ring) {
+  const side = (a, b, c) => Math.sign((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+  const n = ring.length;
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+    if (i === 0 && j === n - 1) continue;
+    const [a, b, c, d] = [ring[i], ring[(i + 1) % n], ring[j], ring[(j + 1) % n]];
+    if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) return true;
+  }
+  return false;
+}
+// Pulls a spot onto a nearby corner or edge of another area, so neighbours share the same line.
+function snap(ll) {
+  const at = map.latLngToContainerPoint(ll);
+  let best = null;
+  const first = T.mode === 'draw' && T.polys[0][0].length > 2 ? T.polys[0][0][0] : null;
+  if (first && px(first).distanceTo(at) < 18) return { p: first, kind: 'close' };
+  for (const ring of T.others) for (const p of ring) {
+    const d = px(p).distanceTo(at);
+    if (d < (best?.d ?? 14)) best = { d, p, kind: 'corner' };
+  }
+  if (best) return best;
+  for (const ring of T.others) for (let i = 0; i < ring.length - 1; i++) {
+    const a = px(ring[i]), b = px(ring[i + 1]), len = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+    if (!len) continue;
+    const t = Math.max(0, Math.min(1, ((at.x - a.x) * (b.x - a.x) + (at.y - a.y) * (b.y - a.y)) / len));
+    const d = Math.hypot(at.x - a.x - t * (b.x - a.x), at.y - a.y - t * (b.y - a.y));
+    if (d < (best?.d ?? 9)) best = { d, kind: 'edge', p: toPt(L.latLng(ring[i][1] + t * (ring[i + 1][1] - ring[i][1]), ring[i][0] + t * (ring[i + 1][0] - ring[i][0]))) };
+  }
+  return best;
+}
+const aim = ll => { const s = snap(ll); return { p: s?.p || toPt(ll), kind: s?.kind }; };
+
+function startTool(t) {
+  map.stop();
+  map.invalidateSize({ pan: false });
+  map.closePopup();
+  map.setBearing?.(0);  // draw with north up
+  const shown = [...of('areas')].filter(a => a.id !== t.id && areaLayers.has(a.id));
+  T = { sel: null, hist: [], ...t, others: shown.flatMap(a => (isMulti(a.geom) ? a.geom.coordinates.flat() : a.geom.coordinates)) };
+  T.crossed = allRings().some(crosses);
   S.sheet = 'min'; renderTop();
+  $('main').classList.add('drawing');
+  cross.hidden = tools.hidden = false;
+  map.doubleClickZoom.disable();  // two quick taps are two points, not a zoom
+  drawGroup.clearLayers();
+  T.fill = L.polygon([], pathOpts({ weight: 4, fillColor: ORANGE, fillOpacity: 0.28, stroke: t.mode === 'edit' })).addTo(drawGroup);
+  T.line = L.polyline([], pathOpts({})).addTo(drawGroup);
+  T.hint = L.polyline([], pathOpts({ weight: 3, color: '#fff', dashArray: '6 7' })).addTo(drawGroup);
+  T.caught = L.circleMarker([0, 0], pathOpts({ radius: 7, color: '#000', weight: 1, fillColor: '#5dff8f', fillOpacity: 0, opacity: 0 })).addTo(drawGroup);  // exact spot the cross has caught
+  redraw();
+}
+function stopTool() {
+  T = null;
+  drawGroup.clearLayers(); dotGroup.clearLayers();
+  cross.hidden = tools.hidden = true;
+  $('main').classList.remove('drawing');
+  map.doubleClickZoom.enable();
+  hideBar();
+}
+// Points, half-way points and buttons: redone when the shape changes or the map is zoomed.
+function redraw() {
+  if (!T) return;
+  dotGroup.clearLayers();
+  T.mids = [];
+  for (const ring of allRings()) {
+    const open = T.mode === 'draw';
+    ring.forEach((p, i) => {
+      if (T.sel?.p !== p) L.circleMarker(toLL(p), pathOpts({ radius: open && i === 0 ? 8 : 6, color: ORANGE, weight: 3, fillColor: '#fff', fillOpacity: 1 })).addTo(dotGroup);
+      const q = ring[(i + 1) % ring.length];
+      if (open || T.sel || px(p).distanceTo(px(q)) < 56) return;  // no room for a half-way point: zoom in to get one
+      const m = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+      T.mids.push({ m, ring, i });
+      L.circleMarker(toLL(m), pathOpts({ radius: 4, color: '#fff', weight: 2, fillColor: ORANGE, fillOpacity: 1 })).addTo(dotGroup);
+    });
+  }
+  const n = T.polys[0][0].length, b = [];
+  if (T.mode === 'draw') {
+    b.push(['Undo', undo, n ? '' : 'off'], ['Add point', () => place(), 'primary'], ['Finish', finishTool, n > 2 ? '' : 'off']);
+  } else if (T.sel) {
+    b.push(['Put back', undo, ''], ['Delete', deletePoint, T.sel.ring.length > 3 ? '' : 'off'], ['Place here', () => place(), 'primary']);
+  } else {
+    b.push(['Undo', undo, T.hist.length ? '' : 'off'], [T.saveLabel, finishTool, 'primary']);
+  }
+  tools.replaceChildren(...b.map(([label, fn, k]) => {
+    const btn = document.createElement('button');
+    btn.textContent = label; btn.onclick = fn; btn.className = k === 'primary' ? 'primary' : ''; btn.disabled = k === 'off';
+    return btn;
+  }));
+  const hint = T.mode === 'draw'
+    ? n === 0 ? (T.total ? 'Outline the whole site first. Move the map to put the cross on a corner, then tap Add point.' : 'Move the map to put the cross on a corner, then tap Add point.')
+      : n < 3 ? 'Move to the next corner and tap Add point.' : 'Keep going, or tap Finish.'
+    : T.sel ? 'Move the map to where the point should go, then tap Place here.' : 'Tap a white point to move it, or a small orange one to add a corner.';
+  showBar(hint, [['Cancel', T.cancel]]);
+  $('#editBar span').insertAdjacentHTML('beforeend', '<b id="liveSize"></b>');
+  follow();
+  fitBar();
+}
+// Keeps the lines and size in step with the crosshair while the map moves.
+function follow() {
+  if (!T) return;
+  const ring = T.polys[0][0], { p, kind } = aim(map.getCenter()), moving = T.sel && !T.arriving;
+  cross.className = (T.mode === 'draw' || T.sel ? '' : 'idle') + (kind && (T.mode === 'draw' || moving) ? ' snap' : '');
+  const caught = cross.classList.contains('snap');
+  T.caught.setLatLng(toLL(p)).setStyle({ opacity: +caught, fillOpacity: +caught });
+  const at = moving ? p : T.sel?.p;
+  const g = toolGeom(at);
+  T.fill.setLatLngs(T.polys.map(rings => rings.map(r => r.map(q => toLL(T.sel?.p === q ? at : q)))));
+  if (T.mode === 'draw') {
+    T.line.setLatLngs(ring.map(toLL));
+    T.hint.setLatLngs(ring.length ? [ring.at(-1), p, ...(ring.length > 1 ? [ring[0]] : [])].map(toLL) : []);
+    const add = tools.querySelector('.primary');
+    add.textContent = kind === 'close' ? 'Close shape' : 'Add point';
+  }
+  const live = $('#liveSize');
+  if (live) live.textContent = ring.length > 2 ? 'Size: ' + (T.mode === 'draw' ? num(hectares(g)) + ' ha' : sizeText(g, T.geom)) : '';
+}
+const snapshot = () => T.hist.push(JSON.stringify(T.polys));
+// Adds a point, or puts down the one being moved: at the crosshair, or wherever the map was tapped.
+function place(ll = map.getCenter()) {
+  const { p, kind } = aim(ll);
+  if (T.mode === 'draw') {
+    const ring = T.polys[0][0];
+    if (kind === 'close') return finishTool();
+    if (ring.length && px(ring.at(-1)).distanceTo(px(p)) < 4) return toast('Move the map first, then add the next point');
+    snapshot();
+    ring.push([...p]);
+  } else if (T.sel) {
+    const { ring, p: old } = T.sel;
+    ring[ring.indexOf(old)] = [...p];
+    T.sel = null; T.arriving = false;
+  }
+  redraw();
+}
+function undo() {
+  if (!T.hist.length) return;
+  T.polys = JSON.parse(T.hist.pop());
+  T.sel = null; T.arriving = false;
+  redraw();
+}
+function pickUp(ring, p) {
+  T.sel = { ring, p };
+  // Slide the map until the point is under the crosshair; until then it stays where it is.
+  T.arriving = px(p).distanceTo(map.latLngToContainerPoint(map.getCenter())) > 1;
+  redraw();
+  if (T.arriving) map.panTo(toLL(p), { animate: true, duration: 0.25 });
+}
+function deletePoint() {
+  const { ring, p } = T.sel;
+  if (ring.length < 4) return;
+  ring.splice(ring.indexOf(p), 1);
+  T.sel = null; T.arriving = false;
+  redraw();
+}
+function finishTool() {
+  if (!T.crossed && allRings().some(crosses)) return toast('Two edges cross each other. Undo or move a point, then try again.');
+  T.done(toolGeom());
+}
+// Banners and the phone's address bar change the map's height. It has to know, or the crosshair would be off.
+new ResizeObserver(() => { map.invalidateSize({ pan: false }); follow(); }).observe(map.getContainer());
+map.on('move', follow);
+map.on('moveend', () => { if (T?.arriving) { T.arriving = false; follow(); } });
+map.on('zoomend', redraw);
+map.on('click', e => {
+  if (!T) return;
+  if (T.mode === 'draw' || T.sel) return place(e.latlng);
+  const at = map.latLngToContainerPoint(e.latlng);
+  let best = null;
+  allRings().forEach(ring => ring.forEach(p => { const d = px(p).distanceTo(at); if (d < (best?.d ?? 24)) best = { d, ring, p }; }));
+  T.mids.forEach(({ m, ring, i }) => { const d = px(m).distanceTo(at); if (d < (best?.d ?? 24)) best = { d, ring, m, i }; });
+  if (!best) return;
+  snapshot();
+  if (best.m) { best.p = best.m; best.ring.splice(best.i + 1, 0, best.p); }
+  pickUp(best.ring, best.p);
+});
+
+function startDraw(asTotal = false, points = []) {
+  if (T) return;
+  const total = asTotal === true;
+  drawing = true;
+  startTool({
+    mode: 'draw', total, polys: [[points]], multi: false,
+    hist: points.map((_, i) => JSON.stringify([[points.slice(0, i)]])),
+    cancel: () => { stopTool(); drawing = false; flushAreas(); },
+    done: async geom => {
+      const kept = T.polys[0][0];
+      stopTool();
+      // Closing the form without saving goes back to the drawing, so the shape isn't lost.
+      if (!await openAreaForm({}, geom, total)) startDraw(total, kept);
+    }
+  });
+}
+function startShapeEdit(id) {
+  const l = areaLayers.get(id), a = areaById(id);
+  if (!l || !a || T) return;
+  editing = { id, l };
   l.unbindTooltip();
-  l.pm.enable({ allowSelfIntersection: false, snappable: true });
-  showBar('Drag the white points. Tap a point to remove it; drag a midpoint to add one.', [
-    ['Cancel', () => endEdit()],
-    [isAdmin() ? 'Save shape' : 'Send request', async () => {
-      const geom = l.toGeoJSON().geometry;
-      const a = areaById(id);
+  l.setStyle({ opacity: 0, fillOpacity: 0 });  // the copy being edited is drawn instead
+  const multi = isMulti(a.geom);
+  const polys = structuredClone(multi ? a.geom.coordinates : [a.geom.coordinates]);
+  polys.flat().forEach(r => { const z = r.at(-1); if (r.length > 1 && r[0][0] === z[0] && r[0][1] === z[1]) r.pop(); });
+  startTool({
+    mode: 'edit', id, geom: a.geom, multi, polys, saveLabel: isAdmin() ? 'Save shape' : 'Send request',
+    cancel: endEdit,
+    done: async geom => {
       endEdit();
       if (isAdmin()) await patch('areas', id, { geom, updated_by: S.me.name, updated_at: new Date().toISOString() });
       else {
@@ -647,10 +852,10 @@ function startShapeEdit(id) {
           fd => save('edit_requests', { id: uuid(), site_id: S.siteId, area_id: id, proposed: { name: a.name, status: a.status, notes: a.notes, geom }, note: String(fd.get('note') || ''), requested_by: S.me.name, status: 'pending', created_by: S.me.id }));
         if (sent) toast('Sent to the site admin to approve');
       }
-    }, true]
-  ]);
+    }
+  });
 }
-function endEdit() { editing?.l.pm.disable(); editing = null; hideBar(); S.sheet = 'half'; renderAll(); }
+function endEdit() { stopTool(); editing = null; S.sheet = 'half'; renderAll(); }
 function showBar(text, buttons) {
   const b = $('#editBar');
   b.innerHTML = `<span>${esc(text)}</span>`;
@@ -665,7 +870,7 @@ function showBar(text, buttons) {
 // Moves the map's own buttons down so the bar never sits under them.
 function fitBar() {
   const b = $('#editBar');
-  $('main').classList.toggle('bar', !b.hidden);
+  $('main').classList.toggle('hasbar', !b.hidden);
   $('main').style.setProperty('--bar', b.hidden ? '0px' : b.offsetHeight + 10 + 'px');
 }
 addEventListener('resize', fitBar);
